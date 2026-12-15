@@ -94,6 +94,149 @@ struct AIUsageDailyBucket: Identifiable, Equatable, Sendable {
     let requestCount: Int
 }
 
+struct AIUsageSeriesPoint: Identifiable, Equatable, Sendable {
+    let id: String              // "yyyy-MM-dd"
+    let date: Date
+    let shortLabel: String
+    let tokens: Int
+    let costUSD: Double
+    let requests: Int
+}
+
+struct AIUsageNamedSeries: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let tool: AIUsageToolKind?
+    let totalTokens: Int
+    let totalCostUSD: Double
+    let totalRequests: Int
+    let points: [AIUsageSeriesPoint]
+}
+
+struct AIUsageWindowBreakdownRow: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let subtitle: String?
+    let tool: AIUsageToolKind?
+    let tokens: Int
+    let costUSD: Double
+    let requests: Int
+    let shareRatio: Double
+}
+
+struct AIUsageWindowPeriodHistory: Identifiable, Equatable, Sendable {
+    let id: String
+    let windowStart: Date
+    let windowEnd: Date
+    let label: String
+    let isCurrent: Bool
+    let totalTokens: Int
+    let totalCostUSD: Double
+    let totalRequests: Int
+    let byTool: [AIUsageWindowBreakdownRow]
+    let byModel: [AIUsageWindowBreakdownRow]
+    let byProject: [AIUsageWindowBreakdownRow]
+}
+
+enum AIUsageToolCategory: String, Codable, CaseIterable, Identifiable, Sendable {
+    case terminal = "终端命令"
+    case fileEdit = "文件编辑"
+    case fileRead = "文件读取"
+    case search = "代码搜索"
+    case web = "网络与浏览器"
+    case mcp = "MCP / 插件"
+    case agent = "子代理与任务"
+    case other = "其他工具"
+
+    var id: String { rawValue }
+
+    var iconName: String {
+        switch self {
+        case .terminal: return "terminal"
+        case .fileEdit: return "pencil.line"
+        case .fileRead: return "doc.text"
+        case .search: return "magnifyingglass"
+        case .web: return "globe"
+        case .mcp: return "puzzlepiece.extension"
+        case .agent: return "point.3.connected.trianglepath.dotted"
+        case .other: return "wrench.and.screwdriver"
+        }
+    }
+
+    static func classify(rawToolName: String) -> AIUsageToolCategory {
+        let lower = rawToolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasPrefix("mcp__") || lower.hasPrefix("mcp_") || lower.contains("call_mcp_tool") || lower.contains("mcp:") {
+            return .mcp
+        }
+        if lower.contains("bash") || lower.contains("shell") || lower.contains("run_command") || lower.contains("exec_command") || lower.contains("terminal") || lower == "exec" {
+            return .terminal
+        }
+        if lower.contains("edit") || lower.contains("write") || lower.contains("patch") || lower.contains("replace_file") || lower.contains("create_file") || lower.contains("notebook") {
+            return .fileEdit
+        }
+        if lower.contains("read") || lower.contains("view_file") || lower.contains("view_code") || lower.contains("list_dir") || lower == "ls" || lower == "cat" {
+            return .fileRead
+        }
+        if lower.contains("grep") || lower.contains("glob") || lower.contains("find") || lower.contains("search") && !lower.contains("web") {
+            return .search
+        }
+        if lower.contains("web") || lower.contains("browser") || lower.contains("fetch") || lower.contains("url") || lower.contains("computer_use") || lower.contains("computer use") {
+            return .web
+        }
+        if lower.contains("agent") || lower.contains("swarm") || lower.contains("task") || lower.contains("todo") || lower.contains("step") || lower.contains("plan") {
+            return .agent
+        }
+        return .other
+    }
+
+    static func displayToolName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Unknown" }
+        if trimmed.lowercased().hasPrefix("mcp__") {
+            let parts = trimmed.dropFirst(5).split(separator: "_", maxSplits: 2, omittingEmptySubsequences: true)
+            if parts.count >= 2 {
+                return "MCP · \(parts[0])/\(parts[1])"
+            }
+            return "MCP · \(trimmed.dropFirst(5))"
+        }
+        return trimmed
+    }
+}
+
+struct AIToolActivityEvent: Equatable, Sendable {
+    let dedupeKey: String
+    let tool: AIUsageToolKind
+    let timestamp: Date
+    let rawToolName: String
+    let displayName: String
+    let category: AIUsageToolCategory
+    let editedLines: Int
+    let isFileEdit: Bool
+}
+
+struct AIToolActivityNamedSeries: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let category: AIUsageToolCategory
+    let totalCalls: Int
+    let dailyCounts: [Int]
+}
+
+struct AIToolCategorySlice: Identifiable, Equatable, Sendable {
+    var id: String { category.rawValue }
+    let category: AIUsageToolCategory
+    let totalCalls: Int
+    let shareRatio: Double
+}
+
+struct AICodeActivityBucket: Identifiable, Equatable, Sendable {
+    let id: String              // "yyyy-MM-dd"
+    let date: Date
+    let shortLabel: String
+    let editedLines: Int
+    let editEvents: Int
+}
+
 struct AIUsageModelSlice: Identifiable, Equatable, Sendable {
     var id: String { "\(tool.rawValue)|\(modelName)" }
     let tool: AIUsageToolKind
@@ -220,8 +363,21 @@ struct AIUsageTelemetrySnapshot: Equatable, Sendable {
     )
 
     var dailySeries: [AIUsageDailyBucket] = []
+    var modelSeries: [AIUsageNamedSeries] = []
+    var toolSeries: [AIUsageNamedSeries] = []
+    var availableModels: [String] = []
     var modelBreakdown: [AIUsageModelSlice] = []
     var projectBreakdown: [AIUsageProjectSlice] = []
+    var fiveHourHistory: [AIUsageWindowPeriodHistory] = []
+    var sevenDayHistory: [AIUsageWindowPeriodHistory] = []
+
+    var totalToolCalls: Int = 0
+    var toolActivitySeries: [AIToolActivityNamedSeries] = []
+    var toolCategoryBreakdown: [AIToolCategorySlice] = []
+    var codeActivitySeries: [AICodeActivityBucket] = []
+    var totalEditedLines: Int = 0
+    var totalEditEvents: Int = 0
+    var toolsWithActivityData: [AIUsageToolKind] = []
 
     var hasAnyData: Bool {
         weekRequests > 0 || rangeRequests > 0 || monthTokens > 0
@@ -353,6 +509,7 @@ final class AIUsageTelemetryService: ObservableObject {
                 snapshot = AIUsageTelemetrySnapshot()
                 perToolSnapshots = [:]
                 lastRawRecords = []
+                lastRawToolEvents = []
                 lastScanDate = nil
             }
         }
@@ -369,6 +526,7 @@ final class AIUsageTelemetryService: ObservableObject {
     @Published var perToolSnapshots: [AIUsageToolKind: AIUsageTelemetrySnapshot] = [:]
 
     private var lastRawRecords: [AIUsageRecord] = []
+    private var lastRawToolEvents: [AIToolActivityEvent] = []
     private var lastFileCount: Int = 0
     private var lastFileCountByTool: [AIUsageToolKind: Int] = [:]
     private var lastDetectedTools: [AIUsageToolKind] = []
@@ -391,12 +549,13 @@ final class AIUsageTelemetryService: ObservableObject {
     private var scanGeneration: UInt64 = 0
     private var lastScanTimestamp: TimeInterval = 0
 
-    // 文件级增量缓存（key = path, value = (mtime, size, parsedRecords)）
+    // 文件级增量缓存（key = path, value = (mtime, size, parsedRecords, parsedToolEvents)）
     private final class FileCacheBox: @unchecked Sendable {
         struct Entry {
             let mtime: TimeInterval
             let size: Int64
             let records: [AIUsageRecord]
+            let toolEvents: [AIToolActivityEvent]
         }
         var cache: [String: Entry] = [:]
     }
@@ -412,12 +571,14 @@ final class AIUsageTelemetryService: ObservableObject {
         guard let scanDate = lastScanDate else { return }
         let days = selectedRange.rawValue
         let records = lastRawRecords
+        let toolEvents = lastRawToolEvents
         let fileCount = lastFileCount
         let fileCountByTool = lastFileCountByTool
         let detectedTools = lastDetectedTools
 
         let aggregated = Self.aggregateSnapshot(
             records: records,
+            toolEvents: toolEvents,
             scannedFileCount: fileCount,
             detectedTools: detectedTools,
             rangeDays: days,
@@ -426,8 +587,10 @@ final class AIUsageTelemetryService: ObservableObject {
         var byTool: [AIUsageToolKind: AIUsageTelemetrySnapshot] = [:]
         for kind in AIUsageToolKind.allCases {
             let toolRecs = records.filter { $0.tool == kind }
+            let kindEvents = toolEvents.filter { $0.tool == kind }
             byTool[kind] = Self.aggregateSnapshot(
                 records: toolRecs,
+                toolEvents: kindEvents,
                 scannedFileCount: fileCountByTool[kind] ?? 0,
                 detectedTools: detectedTools,
                 rangeDays: days,
@@ -461,12 +624,13 @@ final class AIUsageTelemetryService: ObservableObject {
 
         scanQueue.async { [weak self] in
             let now = Date()
-            let (records, fileCount, fileCountByTool, detectedTools) = Self.scanLocalAILogsSync(
+            let (records, toolEvents, fileCount, fileCountByTool, detectedTools) = Self.scanLocalAILogsSync(
                 now: now,
                 cacheBox: box
             )
             let aggregated = Self.aggregateSnapshot(
                 records: records,
+                toolEvents: toolEvents,
                 scannedFileCount: fileCount,
                 detectedTools: detectedTools,
                 rangeDays: targetDays,
@@ -475,8 +639,10 @@ final class AIUsageTelemetryService: ObservableObject {
             var byTool: [AIUsageToolKind: AIUsageTelemetrySnapshot] = [:]
             for kind in AIUsageToolKind.allCases {
                 let toolRecs = records.filter { $0.tool == kind }
+                let kindEvents = toolEvents.filter { $0.tool == kind }
                 byTool[kind] = Self.aggregateSnapshot(
                     records: toolRecs,
+                    toolEvents: kindEvents,
                     scannedFileCount: fileCountByTool[kind] ?? 0,
                     detectedTools: detectedTools,
                     rangeDays: targetDays,
@@ -486,6 +652,7 @@ final class AIUsageTelemetryService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.scanGeneration == gen, self.isEnabled else { return }
                 self.lastRawRecords = records
+                self.lastRawToolEvents = toolEvents
                 self.lastFileCount = fileCount
                 self.lastFileCountByTool = fileCountByTool
                 self.lastDetectedTools = detectedTools
@@ -505,6 +672,7 @@ final class AIUsageTelemetryService: ObservableObject {
             box.cache.removeAll()
         }
         lastRawRecords = []
+        lastRawToolEvents = []
         lastFileCount = 0
         lastFileCountByTool = [:]
         lastDetectedTools = []
@@ -518,7 +686,7 @@ final class AIUsageTelemetryService: ObservableObject {
     private nonisolated static func scanLocalAILogsSync(
         now: Date,
         cacheBox: FileCacheBox
-    ) -> (records: [AIUsageRecord], fileCount: Int, fileCountByTool: [AIUsageToolKind: Int], detectedTools: [AIUsageToolKind]) {
+    ) -> (records: [AIUsageRecord], toolEvents: [AIToolActivityEvent], fileCount: Int, fileCountByTool: [AIUsageToolKind: Int], detectedTools: [AIUsageToolKind]) {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         let cutoff30d = now.addingTimeInterval(-31 * 86_400)
@@ -619,34 +787,53 @@ final class AIUsageTelemetryService: ObservableObject {
         var activePaths = Set<String>()
         var allRecords: [AIUsageRecord] = []
         var dedupeIndexByKey: [String: Int] = [:]
+        var allToolEvents: [AIToolActivityEvent] = []
+        var seenToolEventKeys = Set<String>()
 
         for item in filesToScan {
             let path = item.url.path
             activePaths.insert(path)
 
-            let parsed: [AIUsageRecord]
+            let parsedRecords: [AIUsageRecord]
+            let parsedEvents: [AIToolActivityEvent]
             if let cached = cacheBox.cache[path],
                abs(cached.mtime - item.mtime) < 0.001,
                cached.size == item.size {
-                parsed = cached.records
+                parsedRecords = cached.records
+                parsedEvents = cached.toolEvents
             } else {
                 switch item.tool {
                 case .antigravity:
-                    parsed = parseAntigravityTranscriptFile(at: item.url, metaMap: agyMetaMap, cutoff: cutoff30d)
+                    let out = parseAntigravityTranscriptFileWithActivity(at: item.url, metaMap: agyMetaMap, cutoff: cutoff30d)
+                    parsedRecords = out.records
+                    parsedEvents = out.events
                 case .claudeCode:
-                    parsed = parseClaudeJSONLFile(at: item.url, cutoff: cutoff30d)
+                    let out = parseClaudeJSONLFileWithActivity(at: item.url, cutoff: cutoff30d)
+                    parsedRecords = out.records
+                    parsedEvents = out.events
                 case .codex:
-                    parsed = parseCodexJSONLFile(at: item.url, cutoff: cutoff30d)
+                    let out = parseCodexJSONLFileWithActivity(at: item.url, cutoff: cutoff30d)
+                    parsedRecords = out.records
+                    parsedEvents = out.events
                 case .grok:
-                    parsed = parseGrokLogFile(at: item.url, cutoff: cutoff30d)
+                    let out = parseGrokLogFileWithActivity(at: item.url, cutoff: cutoff30d)
+                    parsedRecords = out.records
+                    parsedEvents = out.events
                 case .openCode:
-                    parsed = parseOpenCodeMessageJSONFile(at: item.url, cutoff: cutoff30d)
+                    let out = parseOpenCodeMessageJSONFileWithActivity(at: item.url, cutoff: cutoff30d)
+                    parsedRecords = out.records
+                    parsedEvents = out.events
                 }
-                cacheBox.cache[path] = FileCacheBox.Entry(mtime: item.mtime, size: item.size, records: parsed)
+                cacheBox.cache[path] = FileCacheBox.Entry(
+                    mtime: item.mtime,
+                    size: item.size,
+                    records: parsedRecords,
+                    toolEvents: parsedEvents
+                )
             }
 
             // 同 dedupeKey（如 Claude Code 流式多次写入同一 msgId:reqId）保留 token 更完整的末条记录，避免偏小低估
-            for rec in parsed {
+            for rec in parsedRecords {
                 if let existingIdx = dedupeIndexByKey[rec.dedupeKey] {
                     if rec.totalTokens >= allRecords[existingIdx].totalTokens {
                         allRecords[existingIdx] = rec
@@ -656,23 +843,36 @@ final class AIUsageTelemetryService: ObservableObject {
                     allRecords.append(rec)
                 }
             }
+
+            for ev in parsedEvents {
+                if seenToolEventKeys.insert(ev.dedupeKey).inserted {
+                    allToolEvents.append(ev)
+                }
+            }
         }
 
         // 清理已删除或过期文件的缓存项
         cacheBox.cache = cacheBox.cache.filter { activePaths.contains($0.key) }
 
-        return (allRecords, filesToScan.count, fileCountByTool, Array(detectedToolSet).sorted(by: { $0.rawValue < $1.rawValue }))
+        return (allRecords, allToolEvents, filesToScan.count, fileCountByTool, Array(detectedToolSet).sorted(by: { $0.rawValue < $1.rawValue }))
     }
 
     // MARK: - Claude Code JSONL Parser (Testable Pure Static Core)
 
     nonisolated static func parseClaudeJSONLFile(at url: URL, cutoff: Date) -> [AIUsageRecord] {
+        parseClaudeJSONLFileWithActivity(at: url, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseClaudeJSONLFileWithActivity(
+        at url: URL,
+        cutoff: Date
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let content = String(data: data, encoding: .utf8) else {
-            return []
+            return ([], [])
         }
         let fallbackAlias = projectAliasFromClaudeFolder(url.deletingLastPathComponent().lastPathComponent)
-        return parseClaudeJSONLText(content, fallbackProjectAlias: fallbackAlias, cutoff: cutoff)
+        return parseClaudeJSONLTextWithActivity(content, fallbackProjectAlias: fallbackAlias, cutoff: cutoff)
     }
 
     nonisolated static func parseClaudeJSONLText(
@@ -680,12 +880,22 @@ final class AIUsageTelemetryService: ObservableObject {
         fallbackProjectAlias: String = "默认工作区",
         cutoff: Date = .distantPast
     ) -> [AIUsageRecord] {
+        parseClaudeJSONLTextWithActivity(content, fallbackProjectAlias: fallbackProjectAlias, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseClaudeJSONLTextWithActivity(
+        _ content: String,
+        fallbackProjectAlias: String = "默认工作区",
+        cutoff: Date = .distantPast
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         var results: [AIUsageRecord] = []
+        var events: [AIToolActivityEvent] = []
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
 
         for (lineIdx, rawLine) in lines.enumerated() {
-            // 快速预筛：跳过不含 usage 的行，大幅降低 JSON 解析开销
-            guard rawLine.contains("\"usage\"") else { continue }
+            let hasUsage = rawLine.contains("\"usage\"")
+            let hasToolUse = rawLine.contains("\"tool_use\"")
+            guard hasUsage || hasToolUse else { continue }
             guard let lineData = rawLine.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
@@ -698,7 +908,33 @@ final class AIUsageTelemetryService: ObservableObject {
             }
 
             let msg = obj["message"] as? [String: Any]
-            guard let usage = (msg?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) else {
+
+            // 1. 提取工具 / MCP 调用事件（仅读取工具名与整数行数，不保留正文）
+            if hasToolUse, let contentArr = msg?["content"] as? [[String: Any]] {
+                for (blockIdx, block) in contentArr.enumerated() {
+                    guard (block["type"] as? String) == "tool_use",
+                          let rawName = block["name"] as? String,
+                          !rawName.isEmpty else { continue }
+                    let toolId = (block["id"] as? String) ?? "\(lineIdx):\(blockIdx)"
+                    let cat = AIUsageToolCategory.classify(rawToolName: rawName)
+                    let isEdit = (cat == .fileEdit)
+                    let edited = isEdit ? estimateEditedLines(fromObject: block["input"]) : 0
+                    events.append(AIToolActivityEvent(
+                        dedupeKey: "claude:tool:\(toolId)",
+                        tool: .claudeCode,
+                        timestamp: ts,
+                        rawToolName: rawName,
+                        displayName: AIUsageToolCategory.displayToolName(rawName),
+                        category: cat,
+                        editedLines: edited,
+                        isFileEdit: isEdit
+                    ))
+                }
+            }
+
+            // 2. 提取 Token 用量
+            guard hasUsage,
+                  let usage = (msg?["usage"] as? [String: Any]) ?? (obj["usage"] as? [String: Any]) else {
                 continue
             }
 
@@ -750,17 +986,24 @@ final class AIUsageTelemetryService: ObservableObject {
                 costUSD: cost
             ))
         }
-        return results
+        return (results, events)
     }
 
     // MARK: - Codex CLI JSONL Parser (Testable Pure Static Core)
 
     nonisolated static func parseCodexJSONLFile(at url: URL, cutoff: Date) -> [AIUsageRecord] {
+        parseCodexJSONLFileWithActivity(at: url, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseCodexJSONLFileWithActivity(
+        at url: URL,
+        cutoff: Date
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let content = String(data: data, encoding: .utf8) else {
-            return []
+            return ([], [])
         }
-        return parseCodexJSONLText(content, sessionFallbackId: url.deletingPathExtension().lastPathComponent, cutoff: cutoff)
+        return parseCodexJSONLTextWithActivity(content, sessionFallbackId: url.deletingPathExtension().lastPathComponent, cutoff: cutoff)
     }
 
     nonisolated static func parseCodexJSONLText(
@@ -768,7 +1011,16 @@ final class AIUsageTelemetryService: ObservableObject {
         sessionFallbackId: String = "codex",
         cutoff: Date = .distantPast
     ) -> [AIUsageRecord] {
+        parseCodexJSONLTextWithActivity(content, sessionFallbackId: sessionFallbackId, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseCodexJSONLTextWithActivity(
+        _ content: String,
+        sessionFallbackId: String = "codex",
+        cutoff: Date = .distantPast
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         var results: [AIUsageRecord] = []
+        var events: [AIToolActivityEvent] = []
         var currentProject = "Codex 工作区"
         var currentModel = "gpt-5-codex"
         var prevTotalInput = 0
@@ -777,7 +1029,10 @@ final class AIUsageTelemetryService: ObservableObject {
 
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
         for (lineIdx, rawLine) in lines.enumerated() {
-            guard rawLine.contains("session_meta") || rawLine.contains("turn_context") || rawLine.contains("token_count") else {
+            let isMeta = rawLine.contains("session_meta") || rawLine.contains("turn_context")
+            let isToken = rawLine.contains("token_count")
+            let isToolCall = rawLine.contains("function_call") || rawLine.contains("custom_tool_call")
+            guard isMeta || isToken || isToolCall else {
                 continue
             }
             guard let lineData = rawLine.data(using: .utf8),
@@ -794,6 +1049,38 @@ final class AIUsageTelemetryService: ObservableObject {
             }
             if lineType == "turn_context", let model = payload?["model"] as? String, !model.isEmpty {
                 currentModel = model
+                continue
+            }
+
+            // 提取 Codex 工具调用（response_item: function_call / custom_tool_call）
+            if isToolCall,
+               let pType = payload?["type"] as? String,
+               (pType == "function_call" || pType == "custom_tool_call"),
+               let rawName = payload?["name"] as? String,
+               !rawName.isEmpty,
+               let tsString = obj["timestamp"] as? String,
+               let ts = parseISO8601Date(tsString),
+               ts >= cutoff {
+                let callId = (payload?["call_id"] as? String) ?? "\(lineIdx)"
+                let cat = AIUsageToolCategory.classify(rawToolName: rawName)
+                let isEdit = (cat == .fileEdit)
+                let edited: Int = {
+                    guard isEdit else { return 0 }
+                    if let argsStr = (payload?["arguments"] as? String) ?? (payload?["input"] as? String) {
+                        return estimateEditedLines(fromJSONOrPatchString: argsStr)
+                    }
+                    return estimateEditedLines(fromObject: payload?["arguments"] ?? payload?["input"])
+                }()
+                events.append(AIToolActivityEvent(
+                    dedupeKey: "codex:tool:\(sessionFallbackId):\(callId)",
+                    tool: .codex,
+                    timestamp: ts,
+                    rawToolName: rawName,
+                    displayName: AIUsageToolCategory.displayToolName(rawName),
+                    category: cat,
+                    editedLines: edited,
+                    isFileEdit: isEdit
+                ))
                 continue
             }
 
@@ -857,7 +1144,7 @@ final class AIUsageTelemetryService: ObservableObject {
                 costUSD: cost
             ))
         }
-        return results
+        return (results, events)
     }
 
     // MARK: - Gemini CLI Session JSON Parser (~/.gemini/tmp/*/chats/*.json)
@@ -923,8 +1210,16 @@ final class AIUsageTelemetryService: ObservableObject {
     // MARK: - OpenCode Message JSON Parser (~/.local/share/opencode/storage/message/**/*.json)
 
     nonisolated static func parseOpenCodeMessageJSONFile(at url: URL, cutoff: Date) -> [AIUsageRecord] {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return [] }
-        return parseOpenCodeMessageJSONData(data, fallbackId: url.deletingPathExtension().lastPathComponent, cutoff: cutoff)
+        parseOpenCodeMessageJSONFileWithActivity(at: url, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseOpenCodeMessageJSONFileWithActivity(
+        at url: URL,
+        cutoff: Date
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return ([], []) }
+        let recs = parseOpenCodeMessageJSONData(data, fallbackId: url.deletingPathExtension().lastPathComponent, cutoff: cutoff)
+        return (recs, [])
     }
 
     nonisolated static func parseOpenCodeMessageJSONData(
@@ -1052,9 +1347,17 @@ final class AIUsageTelemetryService: ObservableObject {
         metaMap: [String: String] = [:],
         cutoff: Date
     ) -> [AIUsageRecord] {
+        parseAntigravityTranscriptFileWithActivity(at: url, metaMap: metaMap, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseAntigravityTranscriptFileWithActivity(
+        at url: URL,
+        metaMap: [String: String] = [:],
+        cutoff: Date
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let content = String(data: data, encoding: .utf8) else {
-            return []
+            return ([], [])
         }
         // 路径结构: .../brain/<conv-id>/.system_generated/logs/transcript.jsonl
         let convId = url
@@ -1064,7 +1367,7 @@ final class AIUsageTelemetryService: ObservableObject {
             .lastPathComponent
         let shortId = convId.isEmpty ? "session" : String(convId.prefix(8))
         let displayTitle = metaMap[convId] ?? "Antigravity (\(shortId))"
-        return parseAntigravityTranscriptText(
+        return parseAntigravityTranscriptTextWithActivity(
             content,
             conversationShortId: shortId,
             displayTitle: displayTitle,
@@ -1078,13 +1381,29 @@ final class AIUsageTelemetryService: ObservableObject {
         displayTitle: String? = nil,
         cutoff: Date = .distantPast
     ) -> [AIUsageRecord] {
+        parseAntigravityTranscriptTextWithActivity(
+            content,
+            conversationShortId: conversationShortId,
+            displayTitle: displayTitle,
+            cutoff: cutoff
+        ).records
+    }
+
+    nonisolated static func parseAntigravityTranscriptTextWithActivity(
+        _ content: String,
+        conversationShortId: String = "session",
+        displayTitle: String? = nil,
+        cutoff: Date = .distantPast
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         var results: [AIUsageRecord] = []
+        var events: [AIToolActivityEvent] = []
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
         let resolvedAlias = (displayTitle?.isEmpty == false) ? displayTitle! : "Antigravity (\(conversationShortId))"
 
         for (lineIdx, rawLine) in lines.enumerated() {
-            // 快速预筛：仅解析包含数值 token 统计的步骤，完全跳过对话正文
-            guard rawLine.contains("\"input_tokens\"") || rawLine.contains("\"output_tokens\"") else { continue }
+            let hasTokens = rawLine.contains("\"input_tokens\"") || rawLine.contains("\"output_tokens\"")
+            let hasTool = rawLine.contains("\"tool_name\"") || rawLine.contains("\"tool_calls\"") || rawLine.contains("\"function_call\"") || rawLine.contains("\"tool_call\"")
+            guard hasTokens || hasTool else { continue }
             guard let lineData = rawLine.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
@@ -1092,7 +1411,55 @@ final class AIUsageTelemetryService: ObservableObject {
 
             let tsString = (obj["created_at"] as? String) ?? (obj["timestamp"] as? String) ?? ""
             guard let ts = parseISO8601Date(tsString), ts >= cutoff else { continue }
+            let stepIdx = (obj["step_index"] as? Int) ?? lineIdx
 
+            // 1. 提取 Antigravity 工具调用（只读工具名与编辑行数）
+            if hasTool {
+                if let toolName = (obj["tool_name"] as? String), !toolName.isEmpty {
+                    let cat = AIUsageToolCategory.classify(rawToolName: toolName)
+                    let isEdit = (cat == .fileEdit)
+                    let edited = isEdit ? estimateEditedLines(fromObject: obj["arguments"] ?? obj["args"] ?? obj["input"]) : 0
+                    events.append(AIToolActivityEvent(
+                        dedupeKey: "antigravity:tool:\(conversationShortId):\(stepIdx):\(toolName)",
+                        tool: .antigravity,
+                        timestamp: ts,
+                        rawToolName: toolName,
+                        displayName: AIUsageToolCategory.displayToolName(toolName),
+                        category: cat,
+                        editedLines: edited,
+                        isFileEdit: isEdit
+                    ))
+                }
+                if let toolCalls = (obj["tool_calls"] as? [[String: Any]]) ?? (obj["function_calls"] as? [[String: Any]]) {
+                    for (tcIdx, tc) in toolCalls.enumerated() {
+                        let rawName = (tc["name"] as? String)
+                            ?? ((tc["function"] as? [String: Any])?["name"] as? String)
+                            ?? ""
+                        guard !rawName.isEmpty else { continue }
+                        let cat = AIUsageToolCategory.classify(rawToolName: rawName)
+                        let isEdit = (cat == .fileEdit)
+                        let argsObj = tc["arguments"] ?? tc["args"] ?? (tc["function"] as? [String: Any])?["arguments"]
+                        let edited: Int = {
+                            guard isEdit else { return 0 }
+                            if let s = argsObj as? String { return estimateEditedLines(fromJSONOrPatchString: s) }
+                            return estimateEditedLines(fromObject: argsObj)
+                        }()
+                        events.append(AIToolActivityEvent(
+                            dedupeKey: "antigravity:tc:\(conversationShortId):\(stepIdx):\(tcIdx):\(rawName)",
+                            tool: .antigravity,
+                            timestamp: ts,
+                            rawToolName: rawName,
+                            displayName: AIUsageToolCategory.displayToolName(rawName),
+                            category: cat,
+                            editedLines: edited,
+                            isFileEdit: isEdit
+                        ))
+                    }
+                }
+            }
+
+            // 2. 提取 Token 用量
+            guard hasTokens else { continue }
             let inputTok = (obj["input_tokens"] as? Int) ?? 0
             let cacheReadTok = (obj["cache_read_tokens"] as? Int) ?? 0
             let cacheWriteTok = (obj["cache_write_tokens"] as? Int) ?? 0
@@ -1100,7 +1467,6 @@ final class AIUsageTelemetryService: ObservableObject {
             guard (inputTok + cacheReadTok + cacheWriteTok + outputTok) > 0 else { continue }
 
             let model = (obj["model"] as? String) ?? "gemini-pro"
-            let stepIdx = (obj["step_index"] as? Int) ?? lineIdx
             let cost = AIModelPricingCatalog.estimateCostUSD(
                 model: model,
                 inputTokens: inputTok,
@@ -1122,15 +1488,22 @@ final class AIUsageTelemetryService: ObservableObject {
                 costUSD: cost
             ))
         }
-        return results
+        return (results, events)
     }
 
     // MARK: - Grok CLI Log Parser (~/.grok/sessions/**/updates.jsonl + summary.json)
 
     nonisolated static func parseGrokLogFile(at url: URL, cutoff: Date) -> [AIUsageRecord] {
+        parseGrokLogFileWithActivity(at: url, cutoff: cutoff).records
+    }
+
+    nonisolated static func parseGrokLogFileWithActivity(
+        at url: URL,
+        cutoff: Date
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let content = String(data: data, encoding: .utf8) else {
-            return []
+            return ([], [])
         }
 
         // 尝试读取同目录 summary.json 获取项目名与会话标题（仅读 git_root_dir / generated_title / current_model_id）
@@ -1154,7 +1527,7 @@ final class AIUsageTelemetryService: ObservableObject {
         }
 
         let sessionId = url.deletingLastPathComponent().lastPathComponent
-        return parseGrokLogText(
+        return parseGrokLogTextWithActivity(
             content,
             fileId: sessionId.isEmpty ? url.deletingPathExtension().lastPathComponent : sessionId,
             defaultModel: defaultModel,
@@ -1170,10 +1543,68 @@ final class AIUsageTelemetryService: ObservableObject {
         defaultProjectAlias: String = "Grok CLI",
         cutoff: Date = .distantPast
     ) -> [AIUsageRecord] {
+        parseGrokLogTextWithActivity(
+            content,
+            fileId: fileId,
+            defaultModel: defaultModel,
+            defaultProjectAlias: defaultProjectAlias,
+            cutoff: cutoff
+        ).records
+    }
+
+    nonisolated static func parseGrokLogTextWithActivity(
+        _ content: String,
+        fileId: String = "grok",
+        defaultModel: String = "grok-3",
+        defaultProjectAlias: String = "Grok CLI",
+        cutoff: Date = .distantPast
+    ) -> (records: [AIUsageRecord], events: [AIToolActivityEvent]) {
         var results: [AIUsageRecord] = []
+        var events: [AIToolActivityEvent] = []
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
 
         for (lineIdx, rawLine) in lines.enumerated() {
+            // 0. 提取 Grok CLI tool_call 事件
+            if rawLine.contains("\"tool_call\"") {
+                if let lineData = rawLine.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                   let params = obj["params"] as? [String: Any],
+                   let update = params["update"] as? [String: Any],
+                   (update["sessionUpdate"] as? String) == "tool_call" {
+                    let tsString = (obj["timestamp"] as? String) ?? ""
+                    let ts: Date = {
+                        if let d = parseISO8601Date(tsString) { return d }
+                        if let meta = params["_meta"] as? [String: Any], let ms = meta["agentTimestampMs"] as? Double {
+                            return Date(timeIntervalSince1970: ms / 1000.0)
+                        }
+                        return Date.distantPast
+                    }()
+                    if ts >= cutoff {
+                        let rawName = (update["toolName"] as? String)
+                            ?? (update["name"] as? String)
+                            ?? (update["kind"] as? String)
+                            ?? (update["title"] as? String)
+                            ?? ""
+                        if !rawName.isEmpty {
+                            let callId = (update["toolCallId"] as? String) ?? "\(lineIdx)"
+                            let cat = AIUsageToolCategory.classify(rawToolName: rawName)
+                            let isEdit = (cat == .fileEdit)
+                            let edited = isEdit ? estimateEditedLines(fromObject: update["rawInput"] ?? update["input"]) : 0
+                            events.append(AIToolActivityEvent(
+                                dedupeKey: "grok:tool:\(fileId):\(callId)",
+                                tool: .grok,
+                                timestamp: ts,
+                                rawToolName: rawName,
+                                displayName: AIUsageToolCategory.displayToolName(rawName),
+                                category: cat,
+                                editedLines: edited,
+                                isFileEdit: isEdit
+                            ))
+                        }
+                    }
+                }
+                continue
+            }
             // 1. 优先匹配 Grok CLI updates.jsonl 的 turn_completed 事件（包含精确 modelUsage 与 costUsdTicks）
             if rawLine.contains("\"turn_completed\"") {
                 guard let lineData = rawLine.data(using: .utf8),
@@ -1310,13 +1741,60 @@ final class AIUsageTelemetryService: ObservableObject {
                 costUSD: cost
             ))
         }
-        return results
+        return (results, events)
+    }
+
+    // MARK: - Privacy-Safe Line Count Estimator (Only Returns Integer Counts)
+
+    private nonisolated static func estimateEditedLines(fromJSONOrPatchString raw: String) -> Int {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return 0 }
+        if trimmed.first == "{",
+           let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            let fromObj = estimateEditedLines(fromObject: obj)
+            if fromObj > 0 { return fromObj }
+        }
+        // apply_patch / unified diff: 统计 +/- 有效变更行（跳过 +++ / --- / *** 头）
+        var diffLines = 0
+        for line in trimmed.split(separator: "\n", omittingEmptySubsequences: true) {
+            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("***") { continue }
+            if line.hasPrefix("+") || line.hasPrefix("-") {
+                diffLines += 1
+            }
+        }
+        return diffLines
+    }
+
+    private nonisolated static func estimateEditedLines(fromObject obj: Any?) -> Int {
+        guard let dict = obj as? [String: Any] else { return 0 }
+        var total = 0
+        let textKeys = ["new_string", "Replacement", "ReplacementContent", "content", "Content", "new_source", "patch", "input"]
+        for key in textKeys {
+            if let s = dict[key] as? String, !s.isEmpty {
+                if key == "patch" || key == "input" {
+                    let diffCount = estimateEditedLines(fromJSONOrPatchString: s)
+                    if diffCount > 0 {
+                        total += diffCount
+                        continue
+                    }
+                }
+                total += s.split(separator: "\n", omittingEmptySubsequences: false).count
+            }
+        }
+        if let edits = (dict["edits"] as? [[String: Any]]) ?? (dict["Edits"] as? [[String: Any]]) ?? (dict["ReplacementChunks"] as? [[String: Any]]) {
+            for e in edits {
+                total += estimateEditedLines(fromObject: e)
+            }
+        }
+        return min(total, 50_000)
     }
 
     // MARK: - Aggregation & 5-Hour Rolling Block Calculator (Pure Static & Testable)
 
     nonisolated static func aggregateSnapshot(
         records: [AIUsageRecord],
+        toolEvents: [AIToolActivityEvent] = [],
         scannedFileCount: Int,
         detectedTools: [AIUsageToolKind],
         rangeDays: Int = 14,
@@ -1336,13 +1814,16 @@ final class AIUsageTelemetryService: ObservableObject {
         let startOfRange = cal.date(byAdding: .day, value: -(clampedDays - 1), to: startOfToday) ?? startOfToday.addingTimeInterval(-Double(clampedDays - 1) * 86_400)
         let startOf30d = cal.date(byAdding: .day, value: -29, to: startOfToday) ?? startOfToday.addingTimeInterval(-29 * 86_400)
 
+        var orderedDayKeys: [String] = []
         var dailyMap: [String: (date: Date, cost: Double, tokens: Int, input: Int, output: Int, cacheRead: Int, reqs: Int)] = [:]
         for offset in 0..<clampedDays {
             if let d = cal.date(byAdding: .day, value: -((clampedDays - 1) - offset), to: startOfToday) {
                 let key = dayKey(for: d)
+                orderedDayKeys.append(key)
                 dailyMap[key] = (d, 0, 0, 0, 0, 0, 0)
             }
         }
+        let dayIndexByKey: [String: Int] = Dictionary(uniqueKeysWithValues: orderedDayKeys.enumerated().map { ($0.element, $0.offset) })
 
         struct ModelAgg {
             let tool: AIUsageToolKind
@@ -1360,9 +1841,20 @@ final class AIUsageTelemetryService: ObservableObject {
             var lastActive: Date = .distantPast
             var modelCounts: [String: Int] = [:]
         }
+        struct DayMetric {
+            var tokens: Int = 0
+            var cost: Double = 0
+            var reqs: Int = 0
+        }
 
         var modelMap: [String: ModelAgg] = [:]
         var projectMap: [String: ProjectAgg] = [:]
+        // 按模型聚合的每日多序列（跨端合并同名短模型）
+        var modelDailyMap: [String: [Int: DayMetric]] = [:]
+        var modelTotalsMap: [String: DayMetric] = [:]
+        // 按使用端（Agent）聚合的每日多序列
+        var toolDailyMap: [AIUsageToolKind: [Int: DayMetric]] = [:]
+        var toolTotalsMap: [AIUsageToolKind: DayMetric] = [:]
 
         for rec in records {
             if rec.timestamp >= startOf30d {
@@ -1399,6 +1891,8 @@ final class AIUsageTelemetryService: ObservableObject {
                 snap.rangeRequests += 1
 
                 let dk = dayKey(for: rec.timestamp)
+                let shortM = AIModelPricingCatalog.shortModelDisplayName(rec.model)
+
                 if var bucket = dailyMap[dk] {
                     bucket.cost += rec.costUSD
                     bucket.tokens += rec.totalTokens
@@ -1409,8 +1903,34 @@ final class AIUsageTelemetryService: ObservableObject {
                     dailyMap[dk] = bucket
                 }
 
-                let mKey = "\(rec.tool.rawValue)|\(AIModelPricingCatalog.shortModelDisplayName(rec.model))"
-                var mAgg = modelMap[mKey] ?? ModelAgg(tool: rec.tool, model: AIModelPricingCatalog.shortModelDisplayName(rec.model))
+                if let dIdx = dayIndexByKey[dk] {
+                    var md = modelDailyMap[shortM, default: [:]][dIdx, default: DayMetric()]
+                    md.tokens += rec.totalTokens
+                    md.cost += rec.costUSD
+                    md.reqs += 1
+                    modelDailyMap[shortM, default: [:]][dIdx] = md
+
+                    var mt = modelTotalsMap[shortM, default: DayMetric()]
+                    mt.tokens += rec.totalTokens
+                    mt.cost += rec.costUSD
+                    mt.reqs += 1
+                    modelTotalsMap[shortM] = mt
+
+                    var td = toolDailyMap[rec.tool, default: [:]][dIdx, default: DayMetric()]
+                    td.tokens += rec.totalTokens
+                    td.cost += rec.costUSD
+                    td.reqs += 1
+                    toolDailyMap[rec.tool, default: [:]][dIdx] = td
+
+                    var tt = toolTotalsMap[rec.tool, default: DayMetric()]
+                    tt.tokens += rec.totalTokens
+                    tt.cost += rec.costUSD
+                    tt.reqs += 1
+                    toolTotalsMap[rec.tool] = tt
+                }
+
+                let mKey = "\(rec.tool.rawValue)|\(shortM)"
+                var mAgg = modelMap[mKey] ?? ModelAgg(tool: rec.tool, model: shortM)
                 mAgg.cost += rec.costUSD
                 mAgg.tokens += rec.totalTokens
                 mAgg.reqs += 1
@@ -1422,7 +1942,6 @@ final class AIUsageTelemetryService: ObservableObject {
                 pAgg.tokens += rec.totalTokens
                 pAgg.reqs += 1
                 if rec.timestamp > pAgg.lastActive { pAgg.lastActive = rec.timestamp }
-                let shortM = AIModelPricingCatalog.shortModelDisplayName(rec.model)
                 pAgg.modelCounts[shortM, default: 0] += 1
                 projectMap[pKey] = pAgg
             }
@@ -1441,7 +1960,8 @@ final class AIUsageTelemetryService: ObservableObject {
 
         // 多天柱图序列（按日期升序：7 / 14 / 30 天）
         let todayKey = dayKey(for: startOfToday)
-        snap.dailySeries = dailyMap.sorted(by: { $0.key < $1.key }).map { (key, val) in
+        snap.dailySeries = orderedDayKeys.compactMap { key in
+            guard let val = dailyMap[key] else { return nil }
             let label = (key == todayKey) ? "今日" : shortMonthDay(val.date)
             return AIUsageDailyBucket(
                 id: key,
@@ -1456,11 +1976,69 @@ final class AIUsageTelemetryService: ObservableObject {
             )
         }
 
-        // 模型占比（按费用降序）
+        // 按模型多序列（按区间 Token 总量降序，最多 6 条主曲线）
+        let sortedModels = modelTotalsMap.sorted { lhs, rhs in
+            if lhs.value.tokens != rhs.value.tokens { return lhs.value.tokens > rhs.value.tokens }
+            return lhs.value.cost > rhs.value.cost
+        }
+        snap.availableModels = sortedModels.map(\.key)
+        snap.modelSeries = sortedModels.prefix(6).map { (modelName, totals) in
+            let perDay = modelDailyMap[modelName] ?? [:]
+            let pts: [AIUsageSeriesPoint] = snap.dailySeries.enumerated().map { (idx, b) in
+                let m = perDay[idx] ?? DayMetric()
+                return AIUsageSeriesPoint(
+                    id: b.id,
+                    date: b.date,
+                    shortLabel: b.shortLabel,
+                    tokens: m.tokens,
+                    costUSD: m.cost,
+                    requests: m.reqs
+                )
+            }
+            return AIUsageNamedSeries(
+                id: modelName,
+                label: modelName,
+                tool: nil,
+                totalTokens: totals.tokens,
+                totalCostUSD: totals.cost,
+                totalRequests: totals.reqs,
+                points: pts
+            )
+        }
+
+        // 按使用端（Agent）多序列
+        let sortedTools = toolTotalsMap.sorted { lhs, rhs in
+            if lhs.value.tokens != rhs.value.tokens { return lhs.value.tokens > rhs.value.tokens }
+            return lhs.value.cost > rhs.value.cost
+        }
+        snap.toolSeries = sortedTools.map { (toolKind, totals) in
+            let perDay = toolDailyMap[toolKind] ?? [:]
+            let pts: [AIUsageSeriesPoint] = snap.dailySeries.enumerated().map { (idx, b) in
+                let m = perDay[idx] ?? DayMetric()
+                return AIUsageSeriesPoint(
+                    id: b.id,
+                    date: b.date,
+                    shortLabel: b.shortLabel,
+                    tokens: m.tokens,
+                    costUSD: m.cost,
+                    requests: m.reqs
+                )
+            }
+            return AIUsageNamedSeries(
+                id: toolKind.rawValue,
+                label: toolKind.rawValue,
+                tool: toolKind,
+                totalTokens: totals.tokens,
+                totalCostUSD: totals.cost,
+                totalRequests: totals.reqs,
+                points: pts
+            )
+        }
+
+        // 模型占比（按费用降序，完整保留供前端滚动查看）
         let totalModelCost = max(0.000001, modelMap.values.reduce(0.0) { $0 + $1.cost })
         snap.modelBreakdown = modelMap.values
             .sorted(by: { $0.cost > $1.cost })
-            .prefix(6)
             .map { m in
                 AIUsageModelSlice(
                     tool: m.tool,
@@ -1473,10 +2051,9 @@ final class AIUsageTelemetryService: ObservableObject {
                 )
             }
 
-        // 项目排行（按费用降序）
+        // 项目排行（按费用降序，完整保留供前端滚动查看）
         snap.projectBreakdown = projectMap.values
             .sorted(by: { $0.cost > $1.cost })
-            .prefix(8)
             .map { p in
                 let topModel = p.modelCounts.max(by: { $0.value < $1.value })?.key ?? "—"
                 return AIUsageProjectSlice(
@@ -1490,11 +2067,225 @@ final class AIUsageTelemetryService: ObservableObject {
                 )
             }
 
-        // 5 小时滚动窗口计算（按该 Agent 自身记录）
+        // 工具 / MCP 活动 & 代码改动产出聚合
+        var toolNameCounts: [String: (cat: AIUsageToolCategory, total: Int, perDay: [Int: Int])] = [:]
+        var categoryCounts: [AIUsageToolCategory: Int] = [:]
+        var codePerDay: [Int: (lines: Int, edits: Int)] = [:]
+        var activeActivityTools = Set<AIUsageToolKind>()
+
+        for ev in toolEvents where ev.timestamp >= startOfRange {
+            let dk = dayKey(for: ev.timestamp)
+            guard let dIdx = dayIndexByKey[dk] else { continue }
+            activeActivityTools.insert(ev.tool)
+            snap.totalToolCalls += 1
+            categoryCounts[ev.category, default: 0] += 1
+
+            var entry = toolNameCounts[ev.displayName] ?? (ev.category, 0, [:])
+            entry.total += 1
+            entry.perDay[dIdx, default: 0] += 1
+            toolNameCounts[ev.displayName] = entry
+
+            if ev.isFileEdit || ev.editedLines > 0 {
+                var c = codePerDay[dIdx] ?? (0, 0)
+                c.lines += ev.editedLines
+                c.edits += 1
+                codePerDay[dIdx] = c
+                snap.totalEditedLines += ev.editedLines
+                snap.totalEditEvents += 1
+            }
+        }
+
+        snap.toolsWithActivityData = Array(activeActivityTools).sorted(by: { $0.rawValue < $1.rawValue })
+        snap.toolActivitySeries = toolNameCounts
+            .sorted { $0.value.total > $1.value.total }
+            .prefix(6)
+            .map { (name, val) in
+                let counts = (0..<snap.dailySeries.count).map { val.perDay[$0] ?? 0 }
+                return AIToolActivityNamedSeries(
+                    id: name,
+                    label: name,
+                    category: val.cat,
+                    totalCalls: val.total,
+                    dailyCounts: counts
+                )
+            }
+
+        let totalCallsDenom = max(1, snap.totalToolCalls)
+        snap.toolCategoryBreakdown = categoryCounts
+            .sorted { $0.value > $1.value }
+            .map { (cat, cnt) in
+                AIToolCategorySlice(
+                    category: cat,
+                    totalCalls: cnt,
+                    shareRatio: Double(cnt) / Double(totalCallsDenom)
+                )
+            }
+
+        snap.codeActivitySeries = snap.dailySeries.enumerated().map { (idx, b) in
+            let c = codePerDay[idx] ?? (0, 0)
+            return AICodeActivityBucket(
+                id: b.id,
+                date: b.date,
+                shortLabel: b.shortLabel,
+                editedLines: c.lines,
+                editEvents: c.edits
+            )
+        }
+
+        // 5 小时滚动窗口 & 历史周期拆解
         snap.fiveHourBlock = computeActiveFiveHourBlock(records: records, now: now)
-        // 7 天滚动窗口计算（按该 Agent 自身首次活跃记录起算 7×24h，不同 Agent 各自独立！）
+        snap.fiveHourHistory = computeWindowHistory(
+            records: records,
+            windowDuration: 5 * 3600,
+            maxPeriods: 12,
+            isShortWindow: true,
+            now: now
+        )
+        // 7 天滚动窗口 & 历史周期拆解
         snap.sevenDayWindow = computeSevenDayWindow(records: records, now: now)
+        snap.sevenDayHistory = computeWindowHistory(
+            records: records,
+            windowDuration: 7 * 86_400,
+            maxPeriods: 5,
+            isShortWindow: false,
+            now: now
+        )
         return snap
+    }
+
+    /// 通用历史周期切分器：按 5 小时或 7 天滚动块切分历史窗口，并输出每个窗口内按 Agent / 模型 / 项目的归因占比
+    nonisolated static func computeWindowHistory(
+        records: [AIUsageRecord],
+        windowDuration: TimeInterval,
+        maxPeriods: Int,
+        isShortWindow: Bool,
+        now: Date = Date()
+    ) -> [AIUsageWindowPeriodHistory] {
+        let sorted = records
+            .filter { now.timeIntervalSince($0.timestamp) <= 31 * 86_400 && $0.timestamp <= now.addingTimeInterval(60) }
+            .sorted { $0.timestamp < $1.timestamp }
+        guard !sorted.isEmpty else { return [] }
+
+        let cal = Calendar.current
+        var blocks: [(start: Date, recs: [AIUsageRecord])] = []
+        var curStart: Date? = nil
+        var curRecs: [AIUsageRecord] = []
+
+        for rec in sorted {
+            if let s = curStart {
+                if rec.timestamp.timeIntervalSince(s) < windowDuration {
+                    curRecs.append(rec)
+                } else {
+                    blocks.append((s, curRecs))
+                    curStart = floorToHour(rec.timestamp, calendar: cal)
+                    curRecs = [rec]
+                }
+            } else {
+                curStart = floorToHour(rec.timestamp, calendar: cal)
+                curRecs = [rec]
+            }
+        }
+        if let s = curStart, !curRecs.isEmpty {
+            blocks.append((s, curRecs))
+        }
+
+        let recentBlocks = blocks.suffix(maxPeriods).reversed()
+        return recentBlocks.map { (start, recs) in
+            let end = start.addingTimeInterval(windowDuration)
+            let isCurrent = now >= start && now < end
+            let totalTokens = recs.reduce(0) { $0 + $1.totalTokens }
+            let totalCost = recs.reduce(0.0) { $0 + $1.costUSD }
+            let totalReqs = recs.count
+            let tokenDenom = max(1, totalTokens)
+
+            // 按 Agent（使用端） / 模型（带 Agent 归属） / 项目（带 Agent 归属）拆解，完整保留不截断
+            var toolMap: [AIUsageToolKind: (tok: Int, cost: Double, reqs: Int)] = [:]
+            var modelMap: [String: (tool: AIUsageToolKind, model: String, tok: Int, cost: Double, reqs: Int)] = [:]
+            var projMap: [String: (tool: AIUsageToolKind, alias: String, tok: Int, cost: Double, reqs: Int)] = [:]
+
+            for r in recs {
+                var t = toolMap[r.tool] ?? (0, 0, 0)
+                t.tok += r.totalTokens; t.cost += r.costUSD; t.reqs += 1
+                toolMap[r.tool] = t
+
+                let shortM = AIModelPricingCatalog.shortModelDisplayName(r.model)
+                let mk = "\(r.tool.rawValue)|\(shortM)"
+                var m = modelMap[mk] ?? (r.tool, shortM, 0, 0, 0)
+                m.tok += r.totalTokens; m.cost += r.costUSD; m.reqs += 1
+                modelMap[mk] = m
+
+                let pk = "\(r.tool.rawValue)|\(r.projectAlias)"
+                var p = projMap[pk] ?? (r.tool, r.projectAlias, 0, 0, 0)
+                p.tok += r.totalTokens; p.cost += r.costUSD; p.reqs += 1
+                projMap[pk] = p
+            }
+
+            let byTool = toolMap.sorted { $0.value.tok > $1.value.tok }.map { (k, v) in
+                AIUsageWindowBreakdownRow(
+                    id: "tool:\(k.rawValue)",
+                    label: k.rawValue,
+                    subtitle: "\(v.reqs) 次请求",
+                    tool: k,
+                    tokens: v.tok,
+                    costUSD: v.cost,
+                    requests: v.reqs,
+                    shareRatio: Double(v.tok) / Double(tokenDenom)
+                )
+            }
+            let byModel = modelMap.sorted { $0.value.tok > $1.value.tok }.map { (k, v) in
+                AIUsageWindowBreakdownRow(
+                    id: "model:\(k)",
+                    label: v.model,
+                    subtitle: v.tool.rawValue,
+                    tool: v.tool,
+                    tokens: v.tok,
+                    costUSD: v.cost,
+                    requests: v.reqs,
+                    shareRatio: Double(v.tok) / Double(tokenDenom)
+                )
+            }
+            let byProject = projMap.sorted { $0.value.tok > $1.value.tok }.map { (k, v) in
+                AIUsageWindowBreakdownRow(
+                    id: "proj:\(k)",
+                    label: v.alias,
+                    subtitle: v.tool.rawValue,
+                    tool: v.tool,
+                    tokens: v.tok,
+                    costUSD: v.cost,
+                    requests: v.reqs,
+                    shareRatio: Double(v.tok) / Double(tokenDenom)
+                )
+            }
+
+            let label: String = {
+                if isShortWindow {
+                    let sComps = cal.dateComponents([.month, .day, .hour, .minute], from: start)
+                    let eComps = cal.dateComponents([.hour, .minute], from: end)
+                    return String(
+                        format: "%02d/%02d %02d:%02d–%02d:%02d",
+                        sComps.month ?? 0, sComps.day ?? 0,
+                        sComps.hour ?? 0, sComps.minute ?? 0,
+                        eComps.hour ?? 0, eComps.minute ?? 0
+                    )
+                } else {
+                    return "\(shortMonthDay(start)) – \(shortMonthDay(end))"
+                }
+            }()
+
+            return AIUsageWindowPeriodHistory(
+                id: "\(isShortWindow ? "5h" : "7d"):\(Int(start.timeIntervalSince1970))",
+                windowStart: start,
+                windowEnd: end,
+                label: label,
+                isCurrent: isCurrent,
+                totalTokens: totalTokens,
+                totalCostUSD: totalCost,
+                totalRequests: totalReqs,
+                byTool: byTool,
+                byModel: byModel,
+                byProject: byProject
+            )
+        }
     }
 
     /// 按该 Agent 自身实际调用记录切分 7 天（7×86400s）滚动周期，确保每个 Agent 都有自己独立的 7 天重置倒计时

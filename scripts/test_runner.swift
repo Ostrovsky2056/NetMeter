@@ -1366,6 +1366,45 @@ private func runCoreRegressionSuite() {
         let discordSplit = IPPrivacyAuditService.defaultSplitTargets.first(where: { $0.id == "gl_discord" })
         expect(geminiSplit?.urlString == "https://gemini.google.com/", "Gemini split target must not use 404 /favicon.ico")
         expect(discordSplit?.urlString == "https://discord.com/api/v10/gateway", "Discord split target must not use 403 /cdn-cgi/trace")
+
+        // 30. 通用跨 Agent 用量分析：多序列聚合、5h/7d 历史周期归因、工具/MCP 活动与隐私安全代码改动行数
+        let claudeToolSample = """
+        {"timestamp":"2026-12-14T10:10:00Z","cwd":"/Users/test/NetMeter","requestId":"r1","message":{"id":"m1","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"tu1","name":"Edit","input":{"new_string":"line1\\nline2\\nline3"}},{"type":"tool_use","id":"tu2","name":"mcp__pencil__batch_design","input":{}}],"usage":{"input_tokens":1000,"output_tokens":300,"cache_read_input_tokens":2000}}}
+        """
+        let claudeOut = AIUsageTelemetryService.parseClaudeJSONLTextWithActivity(claudeToolSample)
+        expect(claudeOut.records.count == 1 && claudeOut.events.count == 2, "Claude parser must extract both usage record and 2 tool_use events")
+        expect(claudeOut.events[0].category == .fileEdit && claudeOut.events[0].editedLines == 3, "Claude Edit tool must count 3 edited lines")
+        expect(claudeOut.events[1].category == .mcp && claudeOut.events[1].displayName.hasPrefix("MCP · "), "Claude MCP tool must be classified as .mcp")
+
+        let codexToolSample = """
+        {"timestamp":"2026-12-14T18:10:00Z","type":"session_meta","payload":{"cwd":"/Users/test/NetMeter"}}
+        {"timestamp":"2026-12-14T18:10:01Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}
+        {"timestamp":"2026-12-14T18:10:05Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"apply_patch","input":"*** Begin Patch\\n+let a = 1\\n+let b = 2\\n-let old = 0\\n*** End Patch"}}
+        {"timestamp":"2026-12-14T18:10:08Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":4000,"cached_input_tokens":1000,"output_tokens":500}}}}
+        """
+        let codexOut = AIUsageTelemetryService.parseCodexJSONLTextWithActivity(codexToolSample, sessionFallbackId: "cx1")
+        expect(codexOut.records.count == 1 && codexOut.events.count == 1, "Codex parser must extract usage and custom_tool_call event")
+        expect(codexOut.events[0].category == .fileEdit && codexOut.events[0].editedLines == 3, "Codex apply_patch must count 3 +/- diff lines")
+
+        let agyToolSample = """
+        {"created_at":"2026-12-14T18:20:00Z","step_index":1,"model":"gemini-3-pro","input_tokens":800,"output_tokens":200,"tool_calls":[{"name":"run_command","arguments":"{}"}]}
+        """
+        let agyOut = AIUsageTelemetryService.parseAntigravityTranscriptTextWithActivity(agyToolSample, conversationShortId: "ag1")
+        expect(agyOut.records.count == 1 && agyOut.events.count == 1 && agyOut.events[0].category == .terminal, "Antigravity parser must extract tool_calls and classify run_command as .terminal")
+
+        let universalSnap = AIUsageTelemetryService.aggregateSnapshot(
+            records: claudeOut.records + codexOut.records + agyOut.records,
+            toolEvents: claudeOut.events + codexOut.events + agyOut.events,
+            scannedFileCount: 3,
+            detectedTools: [.antigravity, .claudeCode, .codex],
+            rangeDays: 7,
+            now: isoNow.date(from: "2026-12-14T19:00:00Z")!
+        )
+        expect(universalSnap.modelSeries.count == 3 && universalSnap.toolSeries.count == 3, "Universal snapshot must build multi-series for 3 models and 3 tools")
+        expect(universalSnap.fiveHourHistory.count == 2, "Records at 10:10 and 18:10/18:20 must split into 2 distinct 5-hour historical windows (got \(universalSnap.fiveHourHistory.count))")
+        expect(universalSnap.fiveHourHistory.first?.isCurrent == true && universalSnap.fiveHourHistory.first?.byTool.count == 2, "Current 5h window must contain both Codex and Antigravity breakdown rows")
+        expect(universalSnap.sevenDayHistory.count == 1 && universalSnap.sevenDayHistory[0].byTool.count == 3, "7-day window history must aggregate all 3 tools")
+        expect(universalSnap.totalToolCalls == 4 && universalSnap.totalEditedLines == 6 && universalSnap.totalEditEvents == 2, "Universal tool activity and code output totals must match across all agents")
     }
 
     if failedAssertions == 0 {
