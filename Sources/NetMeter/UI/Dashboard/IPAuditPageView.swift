@@ -1220,9 +1220,9 @@ struct IPAuditPageView: View {
                     HStack(alignment: .top, spacing: 10) {
                         DSStatusBadge(level: rep.level)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: rep.headline)
+                            Text(verbatim: maskIfNeeded(rep.headline))
                                 .font(.system(size: 12.5, weight: .bold))
-                            Text(verbatim: rep.detail)
+                            Text(verbatim: maskIfNeeded(rep.detail))
                                 .font(DS.Typography.secondary)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1310,9 +1310,9 @@ struct IPAuditPageView: View {
                     HStack(alignment: .top, spacing: 10) {
                         DSStatusBadge(level: rep.level)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: rep.headline)
+                            Text(verbatim: maskIfNeeded(rep.headline))
                                 .font(.system(size: 12.5, weight: .bold))
-                            Text(verbatim: rep.detail)
+                            Text(verbatim: maskIfNeeded(rep.detail))
                                 .font(DS.Typography.secondary)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

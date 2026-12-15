@@ -206,14 +206,17 @@ final class AlertManager {
             return
         }
 
-        let sessionTotal = appState.sessionUpBytes &+ appState.sessionDownBytes
+        // 严格只读取当前会话的实时字节，绝不与上一会话可能未刷新的 UI 值取 max（修复 #7）
+        let realUp = appState.currentSessionUpBytes
+        let realDown = appState.currentSessionDownBytes
+        let sessionTotal = realUp &+ realDown
         let alertBytes = max(20.0, cfg.hotspotSessionAlertMB) * 1_000_000.0
         let sessionStamp = Int(appState.sessionStartedAt.timeIntervalSince1970)
         if Double(sessionTotal) >= alertBytes {
             sendDebounced(
                 categoryKey: "hotspot_cap_\(sessionStamp)",
                 title: "个人热点用量提醒",
-                body: "本次热点连接已使用 \(Fmt.bytes(sessionTotal))（↑\(Fmt.bytes(appState.sessionUpBytes)) · ↓\(Fmt.bytes(appState.sessionDownBytes))），请留意套餐余量。",
+                body: "本次热点连接已使用 \(Fmt.bytes(sessionTotal))（↑\(Fmt.bytes(realUp)) · ↓\(Fmt.bytes(realDown))），请留意套餐余量。",
                 now: now
             )
         }

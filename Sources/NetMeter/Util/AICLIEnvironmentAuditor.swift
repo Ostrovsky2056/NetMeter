@@ -201,7 +201,9 @@ enum MihomoControllerClient {
             var fastHttp = ""
             var fastSecret = ""
             for raw in cfgText.split(whereSeparator: \.isNewline) {
-                let s = raw.trimmingCharacters(in: .whitespaces)
+                // 仅匹配顶层（0 缩进）配置项，避免误把 proxies 节点下的缩进 secret 当成控制端口密码
+                guard !raw.hasPrefix(" "), !raw.hasPrefix("\t") else { continue }
+                let s = String(raw).trimmingCharacters(in: .whitespaces)
                 if s.hasPrefix("external-controller-unix:"), fastUnix.isEmpty {
                     fastUnix = cleanYAMLScalar(String(s.dropFirst("external-controller-unix:".count)))
                 } else if s.hasPrefix("external-controller:"), fastHttp.isEmpty {
@@ -315,7 +317,8 @@ enum MihomoControllerClient {
         if (unixSock.isEmpty && httpCtl.isEmpty) || secret.isEmpty,
            let cfgText = try? String(contentsOfFile: runtimeCfg, encoding: .utf8) {
             for raw in cfgText.split(whereSeparator: \.isNewline) {
-                let s = raw.trimmingCharacters(in: .whitespaces)
+                guard !raw.hasPrefix(" "), !raw.hasPrefix("\t") else { continue }
+                let s = String(raw).trimmingCharacters(in: .whitespaces)
                 if s.hasPrefix("external-controller-unix:"), unixSock.isEmpty {
                     unixSock = cleanYAMLScalar(String(s.dropFirst("external-controller-unix:".count)))
                 } else if s.hasPrefix("external-controller:"), httpCtl.isEmpty {
@@ -518,7 +521,7 @@ enum MihomoControllerClient {
         return lines.joined(separator: "\n")
     }
 
-    /// 严格仅匹配顶层 YAML 键（绝不误触 `sub-rules:` 或缩进子键），兼容空数组 `key: []` 与行内数组 `key: [a, b]`
+    /// 严格仅匹配顶层 YAML 键（绝不误触 `sub-rules:` 或缩进子键），兼容空数组 `key: [] # comment`、行内数组 `key: [a, b]` 与顶格 `- ` 序列（修复 #6）
     private nonisolated static func insertSequenceItemsSafely(
         into lines: inout [String],
         key: String,
@@ -528,30 +531,76 @@ enum MihomoControllerClient {
             guard !line.hasPrefix(" ") && !line.hasPrefix("\t") else { return false }
             let t = line.trimmingCharacters(in: .whitespaces)
             guard !t.hasPrefix("#") && t.hasPrefix(key) else { return false }
-            let rest = t.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
-            return rest.isEmpty || rest == "[]" || rest.hasPrefix("[") || rest.hasPrefix("#")
+            let rest = stripTrailingYAMLComment(String(t.dropFirst(key.count))).trimmingCharacters(in: .whitespaces)
+            return rest.isEmpty || rest == "[]" || rest.hasPrefix("[")
         }) {
             let rawLine = lines[keyIdx]
-            let afterKey = String(rawLine.dropFirst(key.count)).trimmingCharacters(in: .whitespaces)
+            let afterKey = stripTrailingYAMLComment(String(rawLine.dropFirst(key.count))).trimmingCharacters(in: .whitespaces)
+
+            // 探测现有序列项的真实缩进（兼容 0 空格顶格 `- MATCH,DIRECT` 与常规 2 空格 `  - ...`）
+            var targetIndent = "  "
+            var scan = keyIdx + 1
+            while scan < lines.count {
+                let s = lines[scan]
+                let trimmed = s.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                    scan += 1
+                    continue
+                }
+                if trimmed.hasPrefix("- ") || trimmed == "-" {
+                    let leadingCount = s.prefix(while: { $0 == " " }).count
+                    targetIndent = String(repeating: " ", count: leadingCount)
+                }
+                break
+            }
+
+            let reindentedNewItems: [String] = newItems.map { item in
+                if targetIndent == "  " { return item }
+                if item.hasPrefix("  ") {
+                    return targetIndent + String(item.dropFirst(2))
+                }
+                return targetIndent + item
+            }
 
             if afterKey == "[]" {
                 lines[keyIdx] = key
             } else if afterKey.hasPrefix("[") && afterKey.hasSuffix("]") {
                 let inner = String(afterKey.dropFirst().dropLast())
-                let existingFlowItems = splitFlowYAMLItems(inner).map { "  - \($0)" }
+                let existingFlowItems = splitFlowYAMLItems(inner).map { "\(targetIndent)- \($0)" }
                 lines[keyIdx] = key
                 lines.insert(contentsOf: existingFlowItems, at: keyIdx + 1)
+            } else if afterKey.hasPrefix("[") {
+                // 多行行内数组（如 rules: [\n  "MATCH,DIRECT"\n]）：收集至闭合 ] 统一展开为块序列，避免生成非法 YAML（修复 #6）
+                var endBracketIdx = keyIdx
+                var collected = String(afterKey.dropFirst())
+                var foundClose = false
+                var cursor = keyIdx + 1
+                while cursor < lines.count {
+                    let cleanLine = stripTrailingYAMLComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
+                    if let closePos = cleanLine.firstIndex(of: "]") {
+                        collected += "," + String(cleanLine[..<closePos])
+                        endBracketIdx = cursor
+                        foundClose = true
+                        break
+                    } else {
+                        collected += "," + cleanLine
+                        cursor += 1
+                    }
+                }
+                guard foundClose else { return }
+                let existingFlowItems = splitFlowYAMLItems(collected).map { "\(targetIndent)- \($0)" }
+                lines.replaceSubrange(keyIdx...endBracketIdx, with: [key] + existingFlowItems)
             }
 
             // 若序列顶部已有 cli-netblock 规则且当前插入的不是 cli-netblock，插在 cli-netblock 之后避免抢占其最高优先级
             var insertPos = keyIdx + 1
-            let isInsertingNetblock = newItems.contains { $0.contains(netblockCommentMarker) }
+            let isInsertingNetblock = reindentedNewItems.contains { $0.contains(netblockCommentMarker) }
             if !isInsertingNetblock {
                 while insertPos < lines.count && lines[insertPos].contains(netblockCommentMarker) {
                     insertPos += 1
                 }
             }
-            lines.insert(contentsOf: newItems, at: insertPos)
+            lines.insert(contentsOf: reindentedNewItems, at: insertPos)
         } else {
             if let last = lines.last, !last.isEmpty {
                 lines.append("")
@@ -559,6 +608,24 @@ enum MihomoControllerClient {
             lines.append(key)
             lines.append(contentsOf: newItems)
         }
+    }
+
+    private nonisolated static func stripTrailingYAMLComment(_ value: String) -> String {
+        var inSingle = false
+        var inDouble = false
+        var prevWasSpace = true
+        for (idx, ch) in value.enumerated() {
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+            } else if ch == "\"" && !inSingle {
+                inDouble.toggle()
+            } else if ch == "#" && !inSingle && !inDouble && prevWasSpace {
+                let cutIndex = value.index(value.startIndex, offsetBy: idx)
+                return String(value[..<cutIndex])
+            }
+            prevWasSpace = (ch == " " || ch == "\t")
+        }
+        return value
     }
 
     private nonisolated static func splitFlowYAMLItems(_ inner: String) -> [String] {
@@ -1376,8 +1443,16 @@ enum AICLIEnvironmentAuditor {
                 : "运行态规则仅拦截 \(rejectedStun.count)/3 个常见 STUN 端口，可在下方复制规则片段补充"
         )
 
-        // 5. Fake-IP DNS 模式检查
-        let isFakeIP = runtimeText.lowercased().contains("fake-ip")
+        // 5. Fake-IP DNS 模式检查（去除注释行后匹配 enhanced-mode: fake-ip，避免注释误判）
+        let isFakeIP = runtimeText
+            .split(whereSeparator: \.isNewline)
+            .contains { rawLine in
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.hasPrefix("#") else { return false }
+                let withoutComment = trimmed.split(separator: "#", maxSplits: 1).first.map(String.init) ?? trimmed
+                let lower = withoutComment.lowercased()
+                return lower.contains("enhanced-mode") && lower.contains("fake-ip")
+            }
         let p5 = ClashStandardPillarItem(
             id: "fake_ip",
             title: "DNS 解析模式",
@@ -1623,19 +1698,29 @@ enum AICLIEnvironmentAuditor {
             mergeAttrs = try? fm.attributesOfItem(atPath: mergeURL.path)
         }
 
-        let rollbackAll = {
-            try? origRuntimeData.write(to: runtimeURL, options: .atomic)
-            if let posix = runtimeAttrs?[.posixPermissions] as? NSNumber {
-                try? fm.setAttributes([.posixPermissions: posix], ofItemAtPath: runtimeURL.path)
+        let rollbackAll: () -> Bool = {
+            var ok = true
+            do {
+                try origRuntimeData.write(to: runtimeURL, options: .atomic)
+                if let posix = runtimeAttrs?[.posixPermissions] as? NSNumber {
+                    try? fm.setAttributes([.posixPermissions: posix], ofItemAtPath: runtimeURL.path)
+                }
+            } catch {
+                ok = false
             }
             if let origMergeData {
-                try? origMergeData.write(to: mergeURL, options: .atomic)
-                if let posix = mergeAttrs?[.posixPermissions] as? NSNumber {
-                    try? fm.setAttributes([.posixPermissions: posix], ofItemAtPath: mergeURL.path)
+                do {
+                    try origMergeData.write(to: mergeURL, options: .atomic)
+                    if let posix = mergeAttrs?[.posixPermissions] as? NSNumber {
+                        try? fm.setAttributes([.posixPermissions: posix], ofItemAtPath: mergeURL.path)
+                    }
+                } catch {
+                    ok = false
                 }
             } else if !mergeExistedBefore {
                 try? fm.removeItem(at: mergeURL)
             }
+            return ok
         }
 
         do {
@@ -1653,13 +1738,14 @@ enum AICLIEnvironmentAuditor {
             try origRuntimeData.write(to: rBakURL, options: .atomic)
             _ = Darwin.chmod(rBakURL.path, mode_t(0o600))
 
-            // 尝试方案列表：若原策略组含 DIRECT 且订阅无现成干净 AI 组，优先创建「🛡️ AI 出口保护」；若内核不支持则降级复用原组
+            // 尝试方案列表：仅复用已通过「无 DIRECT」检查的干净组；否则新建独立干净组，绝不悄悄回退到含 DIRECT 的原组（修复 #6）
             var attempts: [(groupName: String, createGroup: Bool)] = []
             if let cleanExisting = existingCleanAIGroup {
                 attempts.append((cleanExisting, false))
             } else {
                 attempts.append((MihomoControllerClient.dedicatedCleanGroupName, true))
-                if proxiesMap[baseGroup] != nil {
+                if proxiesMap[baseGroup] != nil,
+                   Self.groupCanReachDirect(groupName: baseGroup, proxiesMap: proxiesMap, visited: []) == .cleanNoDirect {
                     attempts.append((baseGroup, false))
                 }
             }
@@ -1709,33 +1795,40 @@ enum AICLIEnvironmentAuditor {
                     if candidate.createGroup && members.isEmpty {
                         continue
                     }
-                    // 若新建了「🛡️ AI 出口保护」且包含用户当前正在用的海外节点，自动切到该节点保持出口不变
+                    // 若新建了「🛡️ AI 出口保护」且包含用户当前正在用的海外节点，自动切到该节点并核验返回值（修复 #6）
+                    var nodeSwitchOK = false
                     if candidate.createGroup, !activeLeafNode.isEmpty, members.contains(activeLeafNode),
                        let encodedGroup = candidate.groupName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                       let selBody = try? JSONSerialization.data(withJSONObject: ["name": activeLeafNode]) {
-                        _ = MihomoControllerClient.requestController(
-                            descriptor: desc,
-                            method: "PUT",
-                            path: "/proxies/\(encodedGroup)",
-                            jsonBody: selBody,
-                            timeoutMs: 1000
-                        )
+                       let selBody = try? JSONSerialization.data(withJSONObject: ["name": activeLeafNode]),
+                       let selResp = MihomoControllerClient.requestController(
+                           descriptor: desc,
+                           method: "PUT",
+                           path: "/proxies/\(encodedGroup)",
+                           jsonBody: selBody,
+                           timeoutMs: 1000
+                       ), (200...299).contains(selResp.statusCode) {
+                        nodeSwitchOK = true
                     }
 
                     if candidate.createGroup {
-                        return (true, "已建立不含 DIRECT 的独立策略组「\(candidate.groupName)」并置顶 AI 域名与 STUN UDP 拦截规则（已自动对齐您当前的海外节点）。")
+                        let nodeNote = nodeSwitchOK ? "（已自动对齐您当前的海外节点）" : "（请在代理客户端中为该策略组手动确认目标海外节点）"
+                        return (true, "已建立不含 DIRECT 的独立策略组「\(candidate.groupName)」并置顶 AI 域名与 STUN UDP 拦截规则\(nodeNote)。")
                     } else {
                         return (true, "已将 AI 域名与 STUN UDP 穿透拦截规则置顶补充至策略组「\(candidate.groupName)」，并经 Mihomo 内核热重载确认生效。")
                     }
                 }
             }
 
-            rollbackAll()
-            _ = MihomoControllerClient.requestController(descriptor: desc, method: "PUT", path: "/configs?force=true", jsonBody: reloadBody, timeoutMs: 1800)
-            return (false, "Mihomo 内核未能接受生成的规则配置，已自动完整回滚原文件，您的原有配置未受影响。")
+            let rbOK = rollbackAll()
+            let rbReload = MihomoControllerClient.requestController(descriptor: desc, method: "PUT", path: "/configs?force=true", jsonBody: reloadBody, timeoutMs: 1800)
+            let rbReloadOK = rbReload.map { (200...299).contains($0.statusCode) } ?? false
+            if rbOK && rbReloadOK {
+                return (false, "Mihomo 内核未能接受生成的规则配置，已自动完整回滚原文件并重载，您的原有配置未受影响。")
+            }
+            return (false, "Mihomo 内核未能接受生成的规则配置，且回滚阶段部分失败（文件回滚：\(rbOK ? "成功" : "失败")，热重载：\(rbReloadOK ? "成功" : "失败")），请从备份目录手动核对。")
         } catch {
-            rollbackAll()
-            return (false, "写入规则异常，已自动回滚原文件：\(error.localizedDescription)")
+            let rbOK = rollbackAll()
+            return (false, "写入规则异常（文件回滚：\(rbOK ? "成功" : "失败")）：\(error.localizedDescription)")
         }
     }
 
@@ -1905,13 +1998,13 @@ enum AICLIEnvironmentAuditor {
 
     // MARK: - Private Rule Graph & Passive Helpers
 
-    private enum DirectReachability {
+    enum DirectReachability {
         case cleanNoDirect
         case containsDirect
         case unknown
     }
 
-    private nonisolated static func groupCanReachDirect(
+    nonisolated static func groupCanReachDirect(
         groupName: String,
         proxiesMap: [String: Any],
         visited: Set<String>
@@ -1919,7 +2012,8 @@ enum AICLIEnvironmentAuditor {
         let upper = groupName.uppercased()
         if upper == "DIRECT" { return .containsDirect }
         if upper == "REJECT" || upper == "REJECT-DROP" { return .cleanNoDirect }
-        if visited.contains(groupName) { return .cleanNoDirect }
+        // 遇到循环引用时不可静默判为安全，返回 unknown（修复 #3）
+        if visited.contains(groupName) { return .unknown }
 
         guard let entry = proxiesMap[groupName] as? [String: Any] else {
             return .unknown
@@ -1930,14 +2024,32 @@ enum AICLIEnvironmentAuditor {
             if nodeType == "direct" { return .containsDirect }
             return nodeType.isEmpty ? .unknown : .cleanNoDirect
         }
+        if members.isEmpty {
+            return .unknown
+        }
 
         var nextVisited = visited
         nextVisited.insert(groupName)
+        var sawUnknown = false
         for member in members {
             let sub = groupCanReachDirect(groupName: member, proxiesMap: proxiesMap, visited: nextVisited)
             if sub == .containsDirect { return .containsDirect }
+            if sub == .unknown { sawUnknown = true }
         }
-        return .cleanNoDirect
+        return sawUnknown ? .unknown : .cleanNoDirect
+    }
+
+    private nonisolated static func isRuleDisabled(_ r: [String: Any]) -> Bool {
+        if (r["disabled"] as? Bool) == true { return true }
+        if let extra = r["extra"] as? [String: Any], (extra["disabled"] as? Bool) == true { return true }
+        return false
+    }
+
+    private nonisolated static func normalizedRuleType(_ raw: String) -> String {
+        raw.uppercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     nonisolated static func firstMatchingRuleProxy(
@@ -1946,7 +2058,8 @@ enum AICLIEnvironmentAuditor {
     ) -> String? {
         let d = domain.lowercased()
         for r in rules {
-            let typ = ((r["type"] as? String) ?? "").uppercased()
+            if isRuleDisabled(r) { continue }
+            let typ = normalizedRuleType((r["type"] as? String) ?? "")
             let payload = ((r["payload"] as? String) ?? "").lowercased()
             let proxy = (r["proxy"] as? String) ?? ""
             guard !proxy.isEmpty else { continue }
@@ -1954,11 +2067,11 @@ enum AICLIEnvironmentAuditor {
             switch typ {
             case "DOMAIN":
                 if payload == d { return proxy }
-            case "DOMAIN-SUFFIX":
+            case "DOMAINSUFFIX":
                 if d == payload || d.hasSuffix(".\(payload)") { return proxy }
-            case "DOMAIN-KEYWORD":
+            case "DOMAINKEYWORD":
                 if !payload.isEmpty && d.contains(payload) { return proxy }
-            case "GEOSITE", "RULE-SET", "RULESET":
+            case "GEOSITE", "RULESET":
                 if Self.doesRuleSetPayloadMatchDomain(payload: payload, domain: d) { return proxy }
             case "MATCH", "FINAL":
                 return proxy
@@ -2021,17 +2134,31 @@ enum AICLIEnvironmentAuditor {
         return "sys:\(sysProxy)|mihomo:\(pairs.joined(separator: ";"))"
     }
 
-    private nonisolated static func isPortRejectedInOrderedRules(
+    nonisolated static func isPortRejectedInOrderedRules(
         port: String,
         orderedRules: [[String: Any]]
     ) -> Bool {
         for r in orderedRules {
-            let typ = ((r["type"] as? String) ?? "").uppercased()
+            if isRuleDisabled(r) { continue }
+            let typ = normalizedRuleType((r["type"] as? String) ?? "")
             let payload = ((r["payload"] as? String) ?? "").lowercased()
             let proxy = ((r["proxy"] as? String) ?? "").uppercased()
-            if ((typ == "DST-PORT" || typ == "DSTPORT" || typ == "DEST-PORT" || typ == "DESTPORT") && payload == port)
-                || ((typ == "AND" || typ == "LOGICAL") && payload.contains(port)) {
+            if (typ == "DSTPORT" || typ == "DESTPORT") && payload == port {
                 return proxy.hasPrefix("REJECT")
+            }
+            if typ == "AND" || typ == "LOGICAL" {
+                // 仅当规则覆盖全量 UDP（未限定 TCP、未限定特定域名）且精确匹配目标端口（防 13478 误命中 3478）才视为拦截全端口 UDP STUN（修复 #3）
+                let isTCPOnly = payload.contains("network,tcp") || payload.contains("network, tcp")
+                let isDomainScoped = payload.contains("domain") || payload.contains("geosite") || payload.contains("rule-set")
+                let exactPortPattern = "(dst-port,\(port))"
+                let exactPortPattern2 = "(dstport,\(port))"
+                let exactPortPattern3 = "(dest-port,\(port))"
+                let hasExactPort = payload.contains(exactPortPattern)
+                    || payload.contains(exactPortPattern2)
+                    || payload.contains(exactPortPattern3)
+                if !isTCPOnly && !isDomainScoped && hasExactPort {
+                    return proxy.hasPrefix("REJECT")
+                }
             }
             if typ == "MATCH" || typ == "FINAL" {
                 return proxy.hasPrefix("REJECT")

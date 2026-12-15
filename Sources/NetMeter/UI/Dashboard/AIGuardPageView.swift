@@ -1,10 +1,28 @@
 import AppKit
 import SwiftUI
 
-/// AI 出口保护（完整保留用户功能 + 修正多实例刷屏 + 四路独立出口核验 + 事务级备份与影响说明）
+/// AI 护航（三分区 Bento 架构：用量与额度 · 出口与诊断 · 规则与配置）
 struct AIGuardPageView: View {
+    enum SubTab: String, CaseIterable, Identifiable {
+        case usage = "用量与额度"
+        case exitAndDiagnosis = "出口与诊断"
+        case rulesAndConfig = "规则与配置"
+
+        var id: String { rawValue }
+
+        var iconName: String {
+            switch self {
+            case .usage: return "chart.bar.xaxis"
+            case .exitAndDiagnosis: return "shield.lefthalf.filled"
+            case .rulesAndConfig: return "slider.horizontal.3"
+            }
+        }
+    }
+
     let appState: AppState
     @ObservedObject private var guardSvc: AIGuardService
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var selectedTab: SubTab = .usage
     @State private var showLogsExpanded: Bool = false
     @State private var showRepairSheet: Bool = false
 
@@ -20,6 +38,9 @@ struct AIGuardPageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Space.md) {
+                // 顶部三分区分段导航 + 快捷状态摘要
+                subTabNavigationBar
+
                 if let danger = guardSvc.activeDangerBanner {
                     dangerAlertBanner(danger)
                 }
@@ -28,24 +49,36 @@ struct AIGuardPageView: View {
                     backupRecoveryBanner(guardSvc.clashSixPillars.legacyBackup)
                 }
 
-                // 区域 1：AI 出口保护主控台 + 四路独立出口实测卡
-                AIExitHeroSectionView(
-                    appState: appState,
-                    guardSvc: guardSvc,
-                    onOpenRepairSheet: { showRepairSheet = true }
-                )
+                switch selectedTab {
+                case .usage:
+                    // 分区 1：高频主屏 —— 本地 AI 用量、费用估算、缓存命中率、5 小时窗口倒计时与活跃工作区
+                    AIGuardUsageOverviewView(
+                        appState: appState,
+                        guardSvc: guardSvc,
+                        onJumpToDiagnosis: {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                selectedTab = .exitAndDiagnosis
+                            }
+                        }
+                    )
 
-                // 区域 2：AI 进程三跳链路与活动连接观察（同名多实例自动聚合为 1 行）
-                AIActiveConnectionsSectionView(appState: appState, guardSvc: guardSvc)
+                case .exitAndDiagnosis:
+                    // 分区 2：AI 出口保护主控台 + 一键分层诊断/官方状态页/基线对比/恢复提醒 + 活跃进程三跳链路
+                    AIExitHeroSectionView(
+                        appState: appState,
+                        guardSvc: guardSvc,
+                        onOpenRepairSheet: { showRepairSheet = true }
+                    )
+                    AIGuardDiagnosisSectionView(appState: appState, guardSvc: guardSvc)
+                    AIActiveConnectionsSectionView(appState: appState, guardSvc: guardSvc)
 
-                // 区域 3：账号环境与防漏综合评估（100 分六维 + CLI 与 Clash 规则细项，零重复卡片）
-                AIConfigAndBypassSectionView(appState: appState, guardSvc: guardSvc)
-
-                // 区域 4：官方接口首包测速 · CLI 代理配置 · 多客户端分流规则导出 · 本地推理监听检查
-                AIToolsAndExportSectionView(appState: appState, guardSvc: guardSvc)
-
-                if !guardSvc.shieldLogs.isEmpty {
-                    collapsibleLogsCard
+                case .rulesAndConfig:
+                    // 分区 3：六维防漏评估 + Clash/CLI 规则工具箱 + 本地推理监听 + 保护记录
+                    AIConfigAndBypassSectionView(appState: appState, guardSvc: guardSvc)
+                    AIToolsAndExportSectionView(appState: appState, guardSvc: guardSvc)
+                    if !guardSvc.shieldLogs.isEmpty {
+                        collapsibleLogsCard
+                    }
                 }
             }
             .padding(DS.Space.md)
@@ -58,6 +91,87 @@ struct AIGuardPageView: View {
         }
         .onDisappear {
             appState.onAIGuardPageVisibilityChanged(false)
+        }
+    }
+
+    private var subTabNavigationBar: some View {
+        HStack(spacing: DS.Space.sm) {
+            HStack(spacing: 4) {
+                ForEach(SubTab.allCases) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            selectedTab = tab
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(tab.rawValue)
+                                .font(.system(size: 12, weight: isSelected ? .bold : .medium))
+                            if tab == .exitAndDiagnosis && (guardSvc.activeDangerBanner != nil || guardSvc.diagnosis.recoveryWatch != nil) {
+                                Circle()
+                                    .fill(guardSvc.activeDangerBanner != nil ? DS.Colors.statusAnomaly : DS.Colors.download)
+                                    .frame(width: 6, height: 6)
+                            }
+                            if tab == .rulesAndConfig && !guardSvc.repairPlanItems.isEmpty {
+                                Text(verbatim: "\(guardSvc.repairPlanItems.count)")
+                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(DS.Colors.statusNotice.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(DS.Colors.statusNotice)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            isSelected ? DS.Colors.download.opacity(0.20) : Color.clear,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isSelected ? DS.Colors.download.opacity(0.45) : Color.clear,
+                                lineWidth: 0.9
+                            )
+                        )
+                        .foregroundStyle(isSelected ? DS.Colors.download : .primary.opacity(0.82))
+                    }
+                    .buttonStyle(.plain)
+                    .dsPointingHand()
+                }
+            }
+            .padding(3)
+            .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
+            )
+
+            Spacer()
+
+            // 右侧常驻快捷出口状态药丸，任意 Tab 下都能一眼看到当前 AI 出口是否安全
+            let c = guardSvc.splitExitComparison.claudeWeb
+            let exitOK = (c.state == .observedOverseas && guardSvc.activeDangerBanner == nil)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    selectedTab = .exitAndDiagnosis
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(guardSvc.activeDangerBanner != nil ? DS.Colors.statusAnomaly : (exitOK ? DS.Colors.statusNormal : DS.Colors.statusNotice))
+                        .frame(width: 7, height: 7)
+                    Text(verbatim: guardSvc.activeDangerBanner != nil ? "出口存在风险" : (exitOK ? "AI 出口正常 (\(c.countryCode))" : "点击核验 AI 出口"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .dsPointingHand()
         }
     }
 
@@ -696,7 +810,12 @@ private struct AIActiveConnectionsSectionView: View {
     }
 
     private var todayAIAppsTraffic: [AppUsageRow] {
-        let keywords = ["claude", "chatgpt", "cursor", "windsurf", "codex", "antigravity", "agy", "aider", "cherry", "chatbox", "ollama", "lm studio", "deepseek", "gemini"]
+        let keywords = [
+            "claude", "chatgpt", "codex", "cursor", "windsurf", "antigravity", "agy",
+            "gemini", "grok", "opencode", "deepseek", "copilot", "trae", "kiro", "qoder",
+            "aider", "cline", "cherry", "chatbox", "ollama", "lm studio", "perplexity",
+            "poe", "openai", "anthropic"
+        ]
         return appState.allTodayRealApps.filter { row in
             let hay = "\(row.process) \(row.displayName) \(row.bundleId)".lowercased()
             return keywords.contains { hay.contains($0) }
@@ -773,7 +892,7 @@ private struct AIActiveConnectionsSectionView: View {
                         }
 
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 7) {
-                            ForEach(aiApps.prefix(6)) { app in
+                            ForEach(aiApps.prefix(12)) { app in
                                 HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 1.5) {
                                         Text(verbatim: app.displayName.replacingOccurrences(of: ".exe", with: ""))
@@ -1189,7 +1308,7 @@ private struct AIToolsAndExportSectionView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(DS.Colors.download)
                         VStack(alignment: .leading, spacing: 1.5) {
-                            Text("五大 AI 官方接口连通与首包延迟（按需测试）")
+                            Text("主流 AI 官方接口连通与首包延迟（按需测试）")
                                 .font(DS.Typography.sectionTitle)
                             Text("测量本机经当前代理连接官方网关的首字节响应时间（无凭据请求，返回 401/404 即代表网关链路正常）")
                                 .font(DS.Typography.secondary)
@@ -1213,7 +1332,7 @@ private struct AIToolsAndExportSectionView: View {
                         .dsPointingHand(!guardSvc.isProbingGateways)
                     }
 
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                         ForEach(guardSvc.gatewayItems) { gw in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(verbatim: gw.name)

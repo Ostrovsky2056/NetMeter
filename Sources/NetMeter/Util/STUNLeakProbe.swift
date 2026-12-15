@@ -237,6 +237,7 @@ enum STUNLeakProbe {
 
                 var pfd = pollfd(fd: sock, events: Int16(POLLIN), revents: 0)
                 let ready = Darwin.poll(&pfd, 1, remainMs)
+                if ready < 0 && errno == EINTR { continue }
                 guard ready > 0, (pfd.revents & Int16(POLLIN)) != 0 else {
                     break
                 }
@@ -403,9 +404,10 @@ enum STUNLeakProbe {
                     if Task.isCancelled {
                         return (idx, srv.isDomestic, STUNProbeNodeResult(stunName: srv.name, stunServer: "\(srv.host):\(srv.port)", reflexiveIP: nil, latencyMs: nil, isRealISPLeak: false))
                     }
+                    let allowV6 = !knownDirectIPv6.isEmpty
                     let probe = await withCheckedContinuation { (cont: CheckedContinuation<(reflexiveIP: String?, rttMs: Double?), Never>) in
                         DispatchQueue.global(qos: .utility).async {
-                            cont.resume(returning: Self.queryServer(host: srv.host, port: srv.port, timeoutMs: 1450))
+                            cont.resume(returning: Self.queryServer(host: srv.host, port: srv.port, timeoutMs: 1450, allowIPv6: allowV6))
                         }
                     }
                     let leaked = probe.reflexiveIP.map(isRealLeak) ?? false
@@ -606,12 +608,21 @@ enum AISplitExitProbeEngine {
             let country = (dataObj["country"] as? String) ?? ""
             let prov = (dataObj["province"] as? String) ?? ""
             let isp = (dataObj["isp"] as? String) ?? ""
-            let isCN = country.contains("中国") || country.uppercased() == "CN"
-            let locText = isCN ? "🇨🇳 \(prov.isEmpty ? "中国内地" : prov)" : (country.isEmpty ? "🌐 未知地区" : "🌐 \(country)")
+            let isHKTWMO = prov.contains("香港") || prov.contains("澳门") || prov.contains("澳門") || prov.contains("台湾") || prov.contains("台灣")
+            let isCN = (country.contains("中国") || country.uppercased() == "CN") && !isHKTWMO
+            let cc: String = {
+                if prov.contains("香港") { return "HK" }
+                if prov.contains("澳门") || prov.contains("澳門") { return "MO" }
+                if prov.contains("台湾") || prov.contains("台灣") { return "TW" }
+                return isCN ? "CN" : ""
+            }()
+            let locText = isCN
+                ? "🇨🇳 \(prov.isEmpty ? "中国内地" : prov)"
+                : (isHKTWMO ? "🌐 \(prov)" : (country.isEmpty ? "🌐 未知地区" : "🌐 \(country)"))
             return AISplitExitLaneResult(
                 state: isCN ? .observedDomesticDirect : .observedDomesticProxied,
                 ip: ip,
-                countryCode: isCN ? "CN" : "",
+                countryCode: cc,
                 locationLabel: locText,
                 coloOrISP: isp,
                 pathModeLabel: pathMode,

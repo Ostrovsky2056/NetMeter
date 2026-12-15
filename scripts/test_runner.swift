@@ -1089,6 +1089,276 @@ private func runCoreRegressionSuite() {
         }
     }
 
+    // 25. Codex P1/P2 回归断言（#3、#6、#8、#21）
+    do {
+        // #21: 批量输入清洗与私网/非法域名拦截
+        let parsed = IPTargetParser.parseBatchTargets(from: "127.0.0.1\n10.1.2.3\n192.168.1.1\na..test\n1.1.1.1\nhttps://openai.com:443/v1\n8.8.8.8:8080:user:pass")
+        expect(parsed == ["1.1.1.1", "openai.com", "8.8.8.8"], "IPTargetParser must reject private/loopback/invalid domains and strip credentials (got \(parsed))")
+        expect(!IPTargetParser.isPublicRoutableIP("100.64.0.1"), "CGNAT 100.64.0.1 must not be public routable")
+        expect(IPTargetParser.isPublicRoutableIP("1.1.1.1"), "1.1.1.1 must be public routable")
+
+        // #3: Mihomo 无连字符规则类型、缺失子组与精确 UDP 3478 校验
+        let orderedRules: [[String: Any]] = [
+            ["type": "DomainSuffix", "payload": "claude.ai", "proxy": "DIRECT"],
+            ["type": "Match", "payload": "", "proxy": "Proxy"]
+        ]
+        let hit = AICLIEnvironmentAuditor.firstMatchingRuleProxy(forDomain: "claude.ai", inOrderedRules: orderedRules)
+        expect(hit == "DIRECT", "Mihomo DomainSuffix must match before Match (got \(hit ?? "nil"))")
+
+        let missingSubMap: [String: Any] = [
+            "AI": ["type": "Selector", "all": ["MissingChild"]]
+        ]
+        expect(
+            AICLIEnvironmentAuditor.groupCanReachDirect(groupName: "AI", proxiesMap: missingSubMap, visited: []) == .unknown,
+            "Missing child group must resolve to .unknown, never .cleanNoDirect"
+        )
+
+        let tcpOnlyAndWrongPort: [[String: Any]] = [
+            ["type": "AND", "payload": "((NETWORK,TCP),(DST-PORT,3478))", "proxy": "REJECT"],
+            ["type": "AND", "payload": "((NETWORK,UDP),(DST-PORT,13478))", "proxy": "REJECT"],
+            ["type": "Match", "payload": "", "proxy": "Proxy"]
+        ]
+        expect(
+            !AICLIEnvironmentAuditor.isPortRejectedInOrderedRules(port: "3478", orderedRules: tcpOnlyAndWrongPort),
+            "TCP-only 3478 and UDP 13478 must NOT count as rejecting UDP 3478"
+        )
+        let exactUDP3478: [[String: Any]] = [
+            ["type": "AND", "payload": "((NETWORK,UDP),(DST-PORT,3478))", "proxy": "REJECT"]
+        ]
+        expect(
+            AICLIEnvironmentAuditor.isPortRejectedInOrderedRules(port: "3478", orderedRules: exactUDP3478),
+            "Exact UDP 3478 REJECT rule must be recognized"
+        )
+
+        // #6: YAML 注入兼容 rules: [] # keep 与顶格序列
+        let yamlInlineComment = "rules: [] # keep\n"
+        let out1 = MihomoControllerClient.injectAntiBanConfigIntoYAML(
+            yaml: yamlInlineComment,
+            isMergeFile: false,
+            groupName: "AI-Clean",
+            createDedicatedCleanGroup: false
+        )
+        expect(!out1.contains("rules: [] # keep"), "Inline empty rules with comment must be expanded to block sequence")
+        expect(out1.contains("rules:\n  \(MihomoControllerClient.repairRuleMarkerBegin)"), "Expanded rules block must have valid YAML header")
+
+        let yamlZeroIndent = "rules:\n- MATCH,DIRECT\n"
+        let out2 = MihomoControllerClient.injectAntiBanConfigIntoYAML(
+            yaml: yamlZeroIndent,
+            isMergeFile: false,
+            groupName: "AI-Clean",
+            createDedicatedCleanGroup: false
+        )
+        expect(out2.contains("\n- \"DOMAIN-SUFFIX,openai.com,AI-Clean\""), "Zero-indent rules sequence must preserve 0-space indentation")
+
+        // #8: Hosts 托管标记不完整必须返回 nil 中止写入
+        let brokenHosts = "127.0.0.1 localhost\n# === NetMeter Hosts Managed Start ===\n10.0.0.1 user.local\n"
+        expect(
+            NetworkControlService.stripManagedHostsBlockSafely(from: brokenHosts) == nil,
+            "Hosts file missing End marker must abort (return nil) instead of deleting user entries"
+        )
+        let validHosts = "127.0.0.1 localhost\n# === NetMeter Hosts Managed Start ===\n1.2.3.4 managed.test\n# === NetMeter Hosts Managed End ===\n10.0.0.2 keep.local"
+        let stripped = NetworkControlService.stripManagedHostsBlockSafely(from: validHosts)
+        expect(stripped?.contains("keep.local") == true && stripped?.contains("managed.test") == false, "Valid Hosts markers must strip only managed block and preserve user entries")
+
+        // 26. Codex 复查回归断言（#2、#3、#6、#21 边界用例）
+        // #2: ipapi.is 空 JSON `{}` / error 字段 / 缺核心字段必须返回 nil
+        expect(IPBatchAndGeoEngine.parseIPAPIIsJSON([:], expectedIP: "1.1.1.1") == nil, "Empty ipapi.is JSON {} must be rejected as nil")
+        expect(IPBatchAndGeoEngine.parseIPAPIIsJSON(["ip": "1.1.1.1", "error": "rate limit"], expectedIP: "1.1.1.1") == nil, "ipapi.is error payload must be rejected as nil")
+        expect(IPBatchAndGeoEngine.parseIPAPIIsJSON(["ip": "1.1.1.1"], expectedIP: "1.1.1.1") == nil, "ipapi.is payload missing asn/company/location must be rejected as nil")
+        expect(IPBatchAndGeoEngine.parseIPAPIIsJSON(["ip": "1.1.1.1", "asn": ["asn": 13335, "org": "Cloudflare"]], expectedIP: "1.1.1.1") != nil, "Valid ipapi.is payload must parse cleanly")
+
+        // #3: 带域名限定条件的 UDP 3478 REJECT 不能算全局封禁
+        let domainScopedUDP3478: [[String: Any]] = [
+            ["type": "AND", "payload": "((NETWORK,UDP),(DST-PORT,3478),(DOMAIN-SUFFIX,example.com))", "proxy": "REJECT"]
+        ]
+        expect(
+            !AICLIEnvironmentAuditor.isPortRejectedInOrderedRules(port: "3478", orderedRules: domainScopedUDP3478),
+            "Domain-scoped UDP 3478 REJECT must NOT count as global WebRTC STUN block"
+        )
+
+        // #6: 多行流式序列 `rules: [\n  "MATCH,DIRECT"\n]` 必须展开为合法块级序列
+        let yamlMultilineFlow = "rules: [\n  \"MATCH,DIRECT\"\n]\n"
+        let outMultiline = MihomoControllerClient.injectAntiBanConfigIntoYAML(
+            yaml: yamlMultilineFlow,
+            isMergeFile: false,
+            groupName: "AI-Clean",
+            createDedicatedCleanGroup: false
+        )
+        expect(!outMultiline.contains("rules: ["), "Multiline flow sequence header must be expanded")
+        expect(!outMultiline.contains("\n]\n") && !outMultiline.hasSuffix("]"), "Multiline flow sequence closing bracket must be removed")
+        expect(outMultiline.contains("MATCH,DIRECT"), "Existing item inside multiline flow sequence must be preserved")
+
+        // #21: IPv4-mapped IPv6 / Fake-IP 198.18.0.0/15 / TEST-NET / 2001:db8::/32 必须被拦截
+        expect(!IPTargetParser.isPublicRoutableIP("::ffff:127.0.0.1"), "IPv4-mapped loopback ::ffff:127.0.0.1 must not be public routable")
+        expect(!IPTargetParser.isPublicRoutableIP("198.18.0.1"), "Clash Fake-IP 198.18.0.1 must not be public routable")
+        expect(!IPTargetParser.isPublicRoutableIP("192.0.2.4"), "TEST-NET-1 192.0.2.4 must not be public routable")
+        expect(!IPTargetParser.isPublicRoutableIP("2001:db8::1"), "IPv6 doc prefix 2001:db8::1 must not be public routable")
+
+        // 27. AI 护航第一批核心逻辑回归断言（诊断分类 / 分段指标复用 / Statuspage 解析 / 基线 Diff / 脱敏摘要）
+        // 27a. Claude Code 网页端与 CLI 自定义主机并行独立测试，且剥离 URL 凭据与查询参数
+        let claudeSpecs = AIGuardDiagnosisService.buildProbeSpecs(
+            preset: .claudeCode,
+            configuredCLIBaseURL: "https://user:secret@relay.example.com:8443/v1?api_key=sk-123",
+            customInput: ""
+        )
+        expect(claudeSpecs.count == 2 && claudeSpecs[0].id == "claude_web" && claudeSpecs[1].id == "claude_cli_custom", "Claude Code with custom BASE_URL must probe web and CLI host independently")
+        expect(!claudeSpecs[1].url.contains("secret") && !claudeSpecs[1].url.contains("sk-123"), "Normalized probe URL must strip user:pass and query params (got \(claudeSpecs[1].url))")
+
+        // 27b. 连接复用与缺失阶段不得填 0 ms
+        let reusedMetrics = AIDiagnosisPhaseMetrics(dnsMs: nil, tcpMs: nil, tlsMs: nil, ttfbMs: 120, totalMs: 135, isReusedConnection: true)
+        expect(reusedMetrics.formattedStage(reusedMetrics.dnsMs, isConnectionStage: true) == "已复用", "Reused connection stage must show 已复用 instead of 0 ms")
+        let missingMetrics = AIDiagnosisPhaseMetrics(dnsMs: nil, tcpMs: nil, tlsMs: nil, ttfbMs: nil, totalMs: 250, isReusedConnection: false)
+        expect(missingMetrics.formattedStage(missingMetrics.tlsMs, isConnectionStage: true) == "未测" && !missingMetrics.hasPrecisePhaseMetrics, "Missing metrics must show 未测 and mark hasPrecisePhaseMetrics = false")
+
+        // 27c. HTTP 与传输层诚实边界分类
+        let c401 = AIGuardDiagnosisService.classifyHTTPOutcome(statusCode: 401, bodySnippetLowercased: "", retryAfterSeconds: nil)
+        expect(c401.outcome == .gatewayRespondedUnauth && c401.outcome.isHealthyForRecovery, "Unauthenticated 401 must be treated as gateway reachable without claiming auth passed")
+        let c429 = AIGuardDiagnosisService.classifyHTTPOutcome(statusCode: 429, bodySnippetLowercased: "", retryAfterSeconds: 45)
+        expect(c429.outcome == .rateLimitedOrQuota && c429.explanation.contains("45 秒"), "429 must surface Retry-After and avoid equating directly to subscription exhaustion")
+        let dnsErr = AIGuardDiagnosisService.classifyTransportError(URLError(.cannotFindHost))
+        expect(dnsErr.outcome == .dnsFailed, "URLError.cannotFindHost must map to .dnsFailed")
+        let tlsErr = AIGuardDiagnosisService.classifyTransportError(URLError(.serverCertificateUntrusted))
+        expect(tlsErr.outcome == .tlsOrCertFailed, "URLError.serverCertificateUntrusted must map to .tlsOrCertFailed")
+
+        // 27d. Statuspage JSON 解析（提取受影响非 operational 组件）
+        let sampleStatusJSON = """
+        {"page":{"updated_at":"2026-12-14T12:00:00Z"},"status":{"indicator":"minor","description":"Partial System Outage"},"components":[{"id":"c1","name":"API","status":"degraded_performance"},{"id":"c2","name":"Web","status":"operational"}]}
+        """.data(using: .utf8)!
+        let parsedStatus = AIGuardDiagnosisService.parseStatuspageJSON(sampleStatusJSON, id: "claude", providerName: "Claude", pageURL: "https://status.claude.com/")
+        expect(parsedStatus?.indicator == "minor" && parsedStatus?.affectedComponents.count == 1 && parsedStatus?.affectedComponents.first?.name == "API", "Statuspage parser must capture only non-operational components")
+
+        // 27e. 基线 Diff 仅返回变化项
+        let baseSnap = AIGoodBaselineSnapshot(
+            preset: .claudeCode, locationId: "home", locationName: "Home Wi-Fi", savedAt: Date(),
+            physicalInterface: "en0", dnsSummary: "1.1.1.1", proxyModeSummary: "TUN 虚拟网卡接管",
+            tunActive: true, configuredHost: "api.anthropic.com", exitRegion: "日本", exitMaskedIP: "203.0.*.*",
+            dnsMs: 12, tlsMs: 45, ttfbMs: 180, totalMs: 220
+        )
+        let curRun = AIDiagnosisRunSnapshot(
+            preset: .claudeCode, sampledAt: Date(), networkGeneration: 2,
+            locationId: "home", locationName: "Home Wi-Fi", physicalInterface: "en0",
+            dnsSummary: "1.1.1.1", proxyModeSummary: "未检测到活跃代理", tunActive: false,
+            configuredCLIHost: "api.anthropic.com", exitRegion: "新加坡", exitMaskedIP: "198.51.*.*",
+            endpoints: []
+        )
+        let diffs = AIGuardDiagnosisService.computeBaselineDiff(baseline: baseSnap, current: curRun)
+        expect(diffs.map(\.id) == ["proxy", "exit_region"], "Baseline diff must highlight only changed fields (got \(diffs.map(\.id)))")
+
+        // 27f. 导出摘要脱敏：移除完整 IPv4、MAC、/Users/<user>、URL 凭据与 query
+        let rawSensitive = "IP 203.0.113.42 MAC aa:bb:cc:dd:ee:ff path /Users/sue/.claude/settings.json url https://bob:pw@api.test.com/v1?token=abc"
+        let sanitized = AIGuardDiagnosisService.sanitizeText(rawSensitive)
+        expect(!sanitized.contains("203.0.113.42") && !sanitized.contains("aa:bb:cc:dd:ee:ff") && !sanitized.contains("/Users/sue") && !sanitized.contains("pw@") && !sanitized.contains("token=abc"), "sanitizeText must strip full IP, MAC, home path, credentials, and query params (got \(sanitized))")
+
+        // 28. 本地 AI 用量与 5 小时窗口统计回归断言（Claude JSONL 去重 / Codex 解析 / 缓存命中率 / 5h 窗口倒计时）
+        let isoNow = ISO8601DateFormatter()
+        let fixedNow = isoNow.date(from: "2026-12-14T13:30:00Z")!
+        let claudeSample = """
+        {"timestamp":"2026-12-14T12:15:00Z","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
+        {"timestamp":"2026-12-14T12:15:01Z","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
+        """
+        let claudeRecs = AIUsageTelemetryService.parseClaudeJSONLText(claudeSample, fallbackProjectAlias: "fallback")
+        expect(claudeRecs.count == 2 && claudeRecs[0].dedupeKey == claudeRecs[1].dedupeKey, "Duplicate Claude requestId+msgId must produce identical dedupeKey")
+        expect(claudeRecs[0].projectAlias == "NetMeter" && !claudeRecs[0].projectAlias.contains("Users"), "Project alias must only keep folder basename")
+
+        let codexSample = """
+        {"timestamp":"2026-12-14T12:20:00Z","type":"session_meta","payload":{"cwd":"/Users/sue/Developer/BlogSite"}}
+        {"timestamp":"2026-12-14T12:20:01Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}
+        {"timestamp":"2026-12-14T12:20:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600}}}}
+        """
+        let codexRecs = AIUsageTelemetryService.parseCodexJSONLText(codexSample, sessionFallbackId: "s1")
+        expect(codexRecs.count == 1 && codexRecs[0].projectAlias == "BlogSite" && codexRecs[0].cacheReadTokens == 4000 && codexRecs[0].inputTokens == 1000, "Codex parser must split cached_input_tokens cleanly (got \(codexRecs))")
+
+        let mergedUsage = AIUsageTelemetryService.aggregateSnapshot(
+            records: [claudeRecs[0], codexRecs[0]],
+            scannedFileCount: 2,
+            detectedTools: [.claudeCode, .codex],
+            now: fixedNow
+        )
+        expect(mergedUsage.todayRequests == 2 && mergedUsage.todayTokens == 15300, "Aggregated today tokens must equal 9700 + 5600 = 15300 (got \(mergedUsage.todayTokens))")
+        expect(mergedUsage.cacheHitRate > 0.80, "Cache hit rate must reflect high cache read ratio (got \(mergedUsage.cacheHitRate))")
+        expect(mergedUsage.fiveHourBlock.isActive && mergedUsage.fiveHourBlock.remainingSeconds > 3 * 3600, "Active 5-hour block must report remaining countdown > 3h")
+
+        // 28b. Gemini CLI & OpenCode 解析 + Grok 诊断预设
+        let geminiJSON = """
+        {"sessionId":"g1","messages":[{"id":"m1","timestamp":"2026-12-14T12:30:00Z","model":"gemini-2.5-pro","tokens":{"input":3000,"cached":2000,"output":400,"thoughts":100}}]}
+        """.data(using: .utf8)!
+        let geminiRecs = AIUsageTelemetryService.parseGeminiSessionJSONData(geminiJSON, fallbackProjectAlias: "NetMeter")
+        expect(geminiRecs.count == 1 && geminiRecs[0].tool == .antigravity && geminiRecs[0].inputTokens == 1000 && geminiRecs[0].cacheReadTokens == 2000 && geminiRecs[0].outputTokens == 500, "Legacy Gemini session parser must fold into .antigravity and split cached & thoughts")
+
+        let openCodeJSON = """
+        {"id":"oc1","modelID":"claude-sonnet-4-5","path":{"cwd":"/Users/sue/Developer/SideProj"},"time":{"created":1797251400000},"tokens":{"input":800,"output":200,"cache":{"read":1500,"write":100}}}
+        """.data(using: .utf8)!
+        let openCodeRecs = AIUsageTelemetryService.parseOpenCodeMessageJSONData(openCodeJSON)
+        expect(openCodeRecs.count == 1 && openCodeRecs[0].tool == .openCode && openCodeRecs[0].projectAlias == "SideProj" && openCodeRecs[0].cacheReadTokens == 1500, "OpenCode parser must extract project alias and cache tokens")
+
+        let grokSpecs = AIGuardDiagnosisService.buildProbeSpecs(preset: .grok, configuredCLIBaseURL: nil, customInput: "")
+        expect(grokSpecs.count == 2 && grokSpecs[0].id == "grok_web" && grokSpecs[1].id == "xai_api", "Grok diagnosis preset must probe grok.com and api.x.ai independently")
+
+        // 28c. Antigravity transcript.jsonl & Grok CLI 日志解析
+        let agySample = """
+        {"step_index":851,"created_at":"2026-12-14T14:05:42Z","model":"gemini-4-neon-medium","input_tokens":2192,"cache_read_tokens":173720,"output_tokens":159,"content":"secret ignored"}
+        {"step_index":852,"created_at":"2026-12-14T14:05:43Z","content":"user text without tokens"}
+        """
+        let agyRecs = AIUsageTelemetryService.parseAntigravityTranscriptText(agySample, conversationShortId: "097a6cd0")
+        expect(agyRecs.count == 1 && agyRecs[0].tool == .antigravity && agyRecs[0].inputTokens == 2192 && agyRecs[0].cacheReadTokens == 173720 && agyRecs[0].outputTokens == 159, "Antigravity parser must extract exact token metrics and skip non-usage lines")
+
+        let grokSample = """
+        {"timestamp":"2026-12-14T14:08:00Z","model":"grok-3","cwd":"/Users/sue/Developer/NetMeter","usage":{"prompt_tokens":4000,"completion_tokens":500,"prompt_tokens_details":{"cached_tokens":3000}}}
+        """
+        let grokRecs = AIUsageTelemetryService.parseGrokLogText(grokSample, fileId: "g1")
+        expect(grokRecs.count == 1 && grokRecs[0].tool == .grok && grokRecs[0].inputTokens == 1000 && grokRecs[0].cacheReadTokens == 3000 && grokRecs[0].outputTokens == 500, "Grok parser must split cached prompt tokens cleanly")
+
+        // 28d. Grok CLI updates.jsonl turn_completed (modelUsage + costUsdTicks) 与 Antigravity 会话标题 + 缓存省钱估算
+        let grokTurnSample = """
+        {"timestamp":"2026-12-14T14:09:00Z","method":"_x.ai/session/update","params":{"sessionId":"s_grok","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","usage":{"modelUsage":{"grok-4.7-build":{"inputTokens":1182303,"outputTokens":10616,"cachedReadTokens":1098624,"cacheCreationTokens":0,"costUsdTicks":7803660000}}}}}}
+        """
+        let grokTurnRecs = AIUsageTelemetryService.parseGrokLogText(grokTurnSample, fileId: "s_grok", defaultProjectAlias: "NetMeter · 修复样式")
+        expect(grokTurnRecs.count == 1 && grokTurnRecs[0].model == "grok-4.7-build" && grokTurnRecs[0].cacheReadTokens == 1098624 && abs(grokTurnRecs[0].costUSD - 0.780366) < 0.0001, "Grok turn_completed parser must extract modelUsage and exact costUsdTicks (got \(grokTurnRecs))")
+
+        let agyTitled = AIUsageTelemetryService.parseAntigravityTranscriptText(agySample, conversationShortId: "097a6cd0", displayTitle: "NetMeter · 液态玻璃状态栏")
+        expect(agyTitled.first?.projectAlias == "NetMeter · 液态玻璃状态栏", "Antigravity record must preserve real conversation title")
+        let savedSnap = AIUsageTelemetryService.aggregateSnapshot(records: agyTitled, scannedFileCount: 1, detectedTools: [.antigravity], now: isoNow.date(from: "2026-12-14T14:10:00Z")!)
+        expect(savedSnap.todayCacheSavedUSD > 0.10, "Cache savings USD must be computed for cached tokens (got \(savedSnap.todayCacheSavedUSD))")
+
+        // 28e. 多区间（14 天 / 30 天）序列长度 + 不同 Agent 独立 7 天滚动窗口倒计时必须不同
+        let snap14 = AIUsageTelemetryService.aggregateSnapshot(records: agyTitled, scannedFileCount: 1, detectedTools: [.antigravity], rangeDays: 14, now: isoNow.date(from: "2026-12-14T14:10:00Z")!)
+        let snap30 = AIUsageTelemetryService.aggregateSnapshot(records: agyTitled, scannedFileCount: 1, detectedTools: [.antigravity], rangeDays: 30, now: isoNow.date(from: "2026-12-14T14:10:00Z")!)
+        expect(snap14.dailySeries.count == 14 && snap30.dailySeries.count == 30, "Daily series must match selected rangeDays 14/30")
+        let recEarlier = AIUsageRecord(
+            dedupeKey: "early", tool: .codex, timestamp: isoNow.date(from: "2026-12-10T08:00:00Z")!,
+            model: "gpt-5-codex", projectAlias: "ProjA", inputTokens: 100, outputTokens: 50, cacheWriteTokens: 0, cacheReadTokens: 0, costUSD: 0.01
+        )
+        let w7Codex = AIUsageTelemetryService.computeSevenDayWindow(records: [recEarlier], now: isoNow.date(from: "2026-12-14T14:10:00Z")!)
+        let w7Agy = AIUsageTelemetryService.computeSevenDayWindow(records: agyTitled, now: isoNow.date(from: "2026-12-14T14:10:00Z")!)
+        expect(w7Codex.isActive && w7Agy.isActive && abs(w7Agy.remainingSeconds - w7Codex.remainingSeconds) > 3 * 86_400, "Per-Agent 7-day rolling countdown must differ based on each Agent's own start time")
+
+        // 29. 全链路检测准确性审计回归断言
+        // 29a. Codex 重复发出相同 total_token_usage 时不得双倍计费
+        let codexDupSample = """
+        {"timestamp":"2026-12-14T12:20:01Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}
+        {"timestamp":"2026-12-14T12:20:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600}}}}
+        {"timestamp":"2026-12-14T12:20:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600}}}}
+        """
+        let codexDeduped = AIUsageTelemetryService.parseCodexJSONLText(codexDupSample, sessionFallbackId: "s_dup")
+        expect(codexDeduped.count == 1 && codexDeduped[0].totalTokens == 5600, "Repeated Codex token_count with unchanged total_token_usage must not double-count (got \(codexDeduped.count))")
+
+        // 29b. classifyDualISP 不得把 business/education/空类型误判成机房 (.datacenter)
+        var bizPayload = IPBatchAndGeoEngine.IPAPIIsPayload()
+        bizPayload.asnType = "business"
+        bizPayload.companyType = "business"
+        expect(IPBatchAndGeoEngine.classifyDualISP(from: bizPayload) == .unknown, "Business ASN/company must not be misclassified as datacenter")
+
+        // 29c. sanitizeText 必须脱敏 IPv6 与 URL #fragment
+        let v6Sensitive = "v6 2400:3200:baba::1 url https://api.test.com/v1#secret_frag"
+        let v6Sanitized = AIGuardDiagnosisService.sanitizeText(v6Sensitive)
+        expect(!v6Sanitized.contains("2400:3200:baba::1") && !v6Sanitized.contains("secret_frag"), "sanitizeText must redact IPv6 and #fragment (got \(v6Sanitized))")
+
+        // 29d. 进程识别：拒绝 vim 打开 .app/Contents/MacOS 参数污染，且识别 grok-* 与 opencode
+        expect(AIGuardService.classifyAIProcessCommand("vim /Applications/Claude.app/Contents/MacOS/Claude") == nil, "vim editing Claude binary path must not be classified as Claude Desktop")
+        expect(AIGuardService.classifyAIProcessCommand("/usr/local/bin/grok-1.0.106-ma --chat")?.displayName == "Grok CLI", "Versioned grok-* binary must be classified as Grok CLI")
+        expect(AIGuardService.classifyAIProcessCommand("/opt/homebrew/bin/opencode")?.displayName == "OpenCode CLI", "opencode binary must be classified as OpenCode CLI")
+    }
+
     if failedAssertions == 0 {
         print("✅ All \(passedAssertions) assertions passed!")
     } else {

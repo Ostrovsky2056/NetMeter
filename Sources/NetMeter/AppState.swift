@@ -334,6 +334,7 @@ final class AppState: ObservableObject {
     @Published var firstSeenUploadAppNames: Set<String> = []
 
     private var sessionLocationId: String = ""
+    private var lastConnectedAutoRuleLocationId: String = ""
     private var sessionBaselineUp: UInt64? = nil
     private var sessionBaselineDown: UInt64? = nil
 
@@ -539,6 +540,17 @@ final class AppState: ObservableObject {
         )
     }
 
+    func runAIGuardDiagnosisNow(preset: AIDiagnosisPreset? = nil) {
+        let locId = activeLocation?.locationId ?? "default"
+        let locName = activeLocation?.canonicalDisplayName ?? activeLocation?.name ?? "当前网络"
+        aiGuard.runOneClickDiagnosis(
+            preset: preset,
+            locationId: locId,
+            locationName: locName,
+            diagnostics: diagnostics
+        )
+    }
+
     func refreshAIGuardNow(forceProcessRefresh: Bool = false) {
         let conns = latestSnapshot?.activeConnections ?? activeConnections
         let ports = latestSnapshot?.discoveredProxyPorts ?? []
@@ -679,8 +691,16 @@ final class AppState: ObservableObject {
             refreshAggregatedStatsAsync(now: snap.timestamp)
         }
 
+        // 先更新会话与热点累计字节，再触发告警检查（确保隐藏窗口时热点看门狗也能读到真实会话流量，修复 #7）
+        let precomputedTopProcs: [LiveProcessRateItem]? = isPopoverVisible ? buildLiveTopProcesses(from: snap) : nil
+        updateSessionAndHotspotState(from: snap, precomputedTopProcs: precomputedTopProcs)
+
         var computedLiveToday: TrafficBucket? = nil
-        let needAlertBuckets = settings.alertsEnabled && !isDayRollover && !lastDBRefreshDayKey.isEmpty
+        let anyAlertOrDigestEnabled = settings.alertsEnabled
+            || settings.hotspotGuardEnabled
+            || settings.dailySummaryNotificationEnabled
+            || settings.weeklySummaryNotificationEnabled
+        let needAlertBuckets = anyAlertOrDigestEnabled && !isDayRollover && !lastDBRefreshDayKey.isEmpty
         if needAlertBuckets {
             let pendToday = filteredPendingBucket(from: snap)
             let liveToday = mergedBucket(base: dbTodayBase, pending: pendToday)
@@ -688,9 +708,6 @@ final class AppState: ObservableObject {
             computedLiveToday = liveToday
             onAlertCheckRequested?(snap.wanUpRate, liveToday, liveCycle)
         }
-
-        let precomputedTopProcs: [LiveProcessRateItem]? = isPopoverVisible ? buildLiveTopProcesses(from: snap) : nil
-        updateSessionAndHotspotState(from: snap, precomputedTopProcs: precomputedTopProcs)
 
         if let smartHandler = onSmartAlertCheckRequested {
             let todayForIdle: TrafficBucket
@@ -1223,6 +1240,9 @@ final class AppState: ObservableObject {
         return (u, d)
     }
 
+    var currentSessionUpBytes: UInt64 { pendingSessionUpBytes }
+    var currentSessionDownBytes: UInt64 { pendingSessionDownBytes }
+
     private func updateSessionAndHotspotState(
         from snap: CollectorLiveSnapshot,
         precomputedTopProcs: [LiveProcessRateItem]? = nil
@@ -1241,8 +1261,15 @@ final class AppState: ObservableObject {
         }
 
         let cum = Self.sumCumulative64(snap.cumulative64)
-        if loc.locationId != "loc_offline" && loc.locationId != sessionLocationId {
+        if loc.locationId == "loc_offline" {
+            // 离线时分离清空连接触发状态，确保断开后重连同一 Wi-Fi 能再次触发自动化规则（修复 #20）
+            if !lastConnectedAutoRuleLocationId.isEmpty {
+                lastConnectedAutoRuleLocationId = ""
+                networkControl.handleActiveNetworkContext(ssid: "", isHotspot: false, interfaceName: "")
+            }
+        } else if loc.locationId != sessionLocationId {
             sessionLocationId = loc.locationId
+            lastConnectedAutoRuleLocationId = loc.locationId
             sessionStartedAt = snap.timestamp
             sessionBaselineUp = cum.up
             sessionBaselineDown = cum.down
@@ -1252,28 +1279,42 @@ final class AppState: ObservableObject {
             sessionLastRawDown = cum.down
             pendingSessionUpBytes = 0
             pendingSessionDownBytes = 0
-            networkControl.handleActiveNetworkContext(ssid: loc.ssid, isHotspot: hotspotDetected)
-        } else if let bUp = sessionBaselineUp, let bDown = sessionBaselineDown {
-            // 若会话期间 USB 扩展坞网卡拔插导致总累计回退，锁定已累积字节并重置新基线，保证会话流量单调不倒退
-            if cum.up < sessionLastRawUp {
-                sessionCarryUpBytes = pendingSessionUpBytes
-                sessionBaselineUp = cum.up
-            }
-            if cum.down < sessionLastRawDown {
-                sessionCarryDownBytes = pendingSessionDownBytes
-                sessionBaselineDown = cum.down
-            }
-            let effBUp = sessionBaselineUp ?? bUp
-            let effBDown = sessionBaselineDown ?? bDown
-            pendingSessionUpBytes = sessionCarryUpBytes &+ (cum.up >= effBUp ? (cum.up - effBUp) : 0)
-            pendingSessionDownBytes = sessionCarryDownBytes &+ (cum.down >= effBDown ? (cum.down - effBDown) : 0)
-            sessionLastRawUp = cum.up
-            sessionLastRawDown = cum.down
+            networkControl.handleActiveNetworkContext(
+                ssid: loc.ssid,
+                isHotspot: hotspotDetected,
+                interfaceName: net.interfaceName
+            )
         } else {
-            sessionBaselineUp = cum.up
-            sessionBaselineDown = cum.down
-            sessionLastRawUp = cum.up
-            sessionLastRawDown = cum.down
+            if lastConnectedAutoRuleLocationId != loc.locationId {
+                lastConnectedAutoRuleLocationId = loc.locationId
+                networkControl.handleActiveNetworkContext(
+                    ssid: loc.ssid,
+                    isHotspot: hotspotDetected,
+                    interfaceName: net.interfaceName
+                )
+            }
+            if let bUp = sessionBaselineUp, let bDown = sessionBaselineDown {
+                // 若会话期间 USB 扩展坞网卡拔插导致总累计回退，锁定已累积字节并重置新基线，保证会话流量单调不倒退
+                if cum.up < sessionLastRawUp {
+                    sessionCarryUpBytes = pendingSessionUpBytes
+                    sessionBaselineUp = cum.up
+                }
+                if cum.down < sessionLastRawDown {
+                    sessionCarryDownBytes = pendingSessionDownBytes
+                    sessionBaselineDown = cum.down
+                }
+                let effBUp = sessionBaselineUp ?? bUp
+                let effBDown = sessionBaselineDown ?? bDown
+                pendingSessionUpBytes = sessionCarryUpBytes &+ (cum.up >= effBUp ? (cum.up - effBUp) : 0)
+                pendingSessionDownBytes = sessionCarryDownBytes &+ (cum.down >= effBDown ? (cum.down - effBDown) : 0)
+                sessionLastRawUp = cum.up
+                sessionLastRawDown = cum.down
+            } else {
+                sessionBaselineUp = cum.up
+                sessionBaselineDown = cum.down
+                sessionLastRawUp = cum.up
+                sessionLastRawDown = cum.down
+            }
         }
 
         if hotspotDetected {

@@ -347,10 +347,22 @@ enum TrafficExporter {
 
         func sanitizeLocationName(_ rawName: String, rawSSID: String) -> String {
             guard maskSensitiveInfo else { return rawName }
-            if !rawSSID.isEmpty && rawName == rawSSID {
-                return Fmt.maskSSID(rawSSID, masked: true)
+            var out = rawName
+            if !rawSSID.isEmpty && out.contains(rawSSID) {
+                out = out.replacingOccurrences(of: rawSSID, with: Fmt.maskSSID(rawSSID, masked: true))
             }
-            return Fmt.maskIP(rawName, masked: true)
+            // 处理诸如「热点 (My-iPhone)」等嵌套在括号内的热点/Wi-Fi 名称（修复 #5）
+            if rawSSID.isEmpty,
+               let open = out.firstIndex(of: "("),
+               let close = out.lastIndex(of: ")"),
+               open < close {
+                let inner = String(out[out.index(after: open)..<close]).trimmingCharacters(in: .whitespaces)
+                if !inner.isEmpty {
+                    let maskedInner = Fmt.maskSSID(inner, masked: true)
+                    out.replaceSubrange(out.index(after: open)..<close, with: maskedInner)
+                }
+            }
+            return Fmt.maskIP(out, masked: true)
         }
 
         let locationRecords: [LocationBreakdownRecord] = scopedLocIds.map { locId in

@@ -202,6 +202,8 @@ final class IPPrivacyAuditService: ObservableObject {
     private var bufferbloatGeneration: UInt64 = 0
     private var batchAuditTask: Task<Void, Never>? = nil
     private var batchAuditGeneration: UInt64 = 0
+    private var customTargetTask: Task<Void, Never>? = nil
+    private var customTargetGeneration: UInt64 = 0
     private(set) var auditGeneration: UInt64 = 0
 
     var hasAnyCompletedDimension: Bool {
@@ -440,8 +442,8 @@ final class IPPrivacyAuditService: ObservableObject {
         deepIntelReport = deepRep
         isCheckingDeepIntel = false
 
-        // 并行拉取 5 源国内外地理比对 + 双 ISP 住宅鉴别 + 0-100% 风险光谱
-        let targetIP = (globalExitProfile ?? directProfile)?.ip ?? ""
+        // 共享同一次目标选择：开启代理但代理出口未知时绝不回退直连宽带 IP 发给第三方（修复 #1）
+        let targetIP = targetProf?.ip ?? ""
         if !targetIP.isEmpty {
             isCheckingEnhancedDossier = true
             let hitCount = blacklistReport.hitCount
@@ -452,6 +454,9 @@ final class IPPrivacyAuditService: ObservableObject {
             )
             guard auditGeneration == gen else { return }
             enhancedDossier = dossier
+            isCheckingEnhancedDossier = false
+        } else {
+            enhancedDossier = IPPurityEnhancedDossier()
             isCheckingEnhancedDossier = false
         }
     }
@@ -604,26 +609,54 @@ final class IPPrivacyAuditService: ObservableObject {
     }
 
     func queryCustomTargetIP(_ rawInput: String) {
+        // 无论新输入是否合法，先取消旧任务并递增代次，彻底杜绝旧请求异步返回覆盖新提示（修复 #13）
+        customTargetTask?.cancel()
+        customTargetTask = nil
+        customTargetGeneration &+= 1
+        let gen = customTargetGeneration
+
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let cleaned = IPTargetParser.extractHost(from: trimmed) ?? trimmed
+        guard !trimmed.isEmpty else {
+            customTargetReport = CustomTargetIPReport()
+            return
+        }
+        // 仅保留清洗后的主机名/IP，彻底剥离代理串中的用户名/密码，避免回显泄露凭据（修复 #5）
+        let cleaned = IPTargetParser.extractHost(from: trimmed) ?? ""
+        guard !cleaned.isEmpty else {
+            var bad = CustomTargetIPReport()
+            bad.queryInput = "无效目标"
+            bad.isCompleted = true
+            bad.errorMessage = "无法从输入中提取合法的 IPv4/IPv6 或域名，请检查格式。"
+            customTargetReport = bad
+            return
+        }
 
         var initial = CustomTargetIPReport()
         initial.queryInput = cleaned
         initial.isQuerying = true
         customTargetReport = initial
 
-        Task { @MainActor [weak self] in
+        customTargetTask = Task { @MainActor [weak self] in
             guard let self else { return }
             guard let resolvedIP = await IPDeepIntelligenceEngine.resolveInputToIP(cleaned) else {
+                guard !Task.isCancelled, self.customTargetGeneration == gen else { return }
                 self.customTargetReport.isQuerying = false
                 self.customTargetReport.isCompleted = true
                 self.customTargetReport.errorMessage = "无法将「\(cleaned)」解析为合法 IPv4/IPv6 地址，请检查输入格式。"
                 return
             }
+            guard !Task.isCancelled, self.customTargetGeneration == gen else { return }
+            guard IPTargetParser.isPublicRoutableIP(resolvedIP) else {
+                self.customTargetReport.resolvedIP = resolvedIP
+                self.customTargetReport.isQuerying = false
+                self.customTargetReport.isCompleted = true
+                self.customTargetReport.errorMessage = "「\(resolvedIP)」为私网/回环或保留地址，已拒绝发往外部情报库查询。"
+                return
+            }
             self.customTargetReport.resolvedIP = resolvedIP
 
             let prof = await Self.fetchResilientIPProfileAsync(for: resolvedIP, fallbackBili: nil)
+            guard !Task.isCancelled, self.customTargetGeneration == gen else { return }
             async let blTask = IPAllInOneProbesEngine.evaluateBlacklistAndNativeness(
                 targetIP: resolvedIP,
                 geoCountryCode: prof?.countryCode ?? "",
@@ -636,9 +669,10 @@ final class IPPrivacyAuditService: ObservableObject {
                 isLocalExitMode: false
             )
             let (blRep, deepRep) = await (blTask, deepTask)
+            guard !Task.isCancelled, self.customTargetGeneration == gen else { return }
 
             var done = CustomTargetIPReport()
-            done.queryInput = trimmed
+            done.queryInput = cleaned
             done.resolvedIP = resolvedIP
             done.isQuerying = false
             done.isCompleted = true
@@ -650,6 +684,9 @@ final class IPPrivacyAuditService: ObservableObject {
     }
 
     func clearCustomTargetReport() {
+        customTargetTask?.cancel()
+        customTargetTask = nil
+        customTargetGeneration &+= 1
         customTargetReport = CustomTargetIPReport()
     }
 
@@ -701,12 +738,12 @@ final class IPPrivacyAuditService: ObservableObject {
             }
 
             guard !Task.isCancelled, self.batchAuditGeneration == gen else { return }
-            // 按风险值从低到高排序（失败项置底），最纯净节点排最前
+            // 按风险值从低到高排序（失败/未核实项一律置底，绝不排在已验证节点前面，修复 #2）
             self.batchItems.sort { lhs, rhs in
-                let lErr = lhs.errorMessage != nil
-                let rErr = rhs.errorMessage != nil
-                if lErr != rErr { return !lErr }
-                return lhs.riskScore < rhs.riskScore
+                let lVerified = lhs.isCompleted && lhs.errorMessage == nil && lhs.riskScore != nil
+                let rVerified = rhs.isCompleted && rhs.errorMessage == nil && rhs.riskScore != nil
+                if lVerified != rVerified { return lVerified }
+                return (lhs.riskScore ?? Int.max) < (rhs.riskScore ?? Int.max)
             }
             self.isRunningBatchAudit = false
         }
@@ -717,6 +754,11 @@ final class IPPrivacyAuditService: ObservableObject {
         batchAuditTask = nil
         batchAuditGeneration &+= 1
         isRunningBatchAudit = false
+        for i in batchItems.indices where !batchItems[i].isCompleted {
+            batchItems[i].errorMessage = "已取消"
+            batchItems[i].locationText = "未完成"
+            batchItems[i].riskScore = nil
+        }
     }
 
     func exportBatchCSV(masked: Bool = false) -> String {
@@ -725,9 +767,16 @@ final class IPPrivacyAuditService: ObservableObject {
             let ipStr = masked ? Fmt.maskIP(item.resolvedIP, masked: true) : item.resolvedIP
             let targetStr = masked ? Fmt.maskIP(item.rawTarget, masked: true) : item.rawTarget
             let nativeStr: String = {
-                guard let n = item.isNativeIP else { return "未知" }
+                guard let n = item.isNativeIP else { return "" }
                 return n ? "原生IP" : "广播IP"
             }()
+            // 未完成或失败项导出空风险分与空等级，绝不输出 0%（修复 #13）
+            let scoreStr: String = {
+                guard item.isCompleted, item.errorMessage == nil, let s = item.riskScore else { return "" }
+                return "\(s)"
+            }()
+            let gradeStr: String = (item.isCompleted && item.errorMessage == nil && item.riskScore != nil) ? item.gradeShort : ""
+            let errStr = item.errorMessage ?? (item.isCompleted ? "" : "未完成")
             let cols = [
                 "\(idx + 1)",
                 targetStr,
@@ -736,11 +785,11 @@ final class IPPrivacyAuditService: ObservableObject {
                 item.locationText,
                 item.asnText,
                 item.orgName,
-                item.dualISPClass.rawValue,
+                item.isCompleted && item.errorMessage == nil ? item.dualISPClass.rawValue : "",
                 nativeStr,
-                "\(item.riskScore)%",
-                item.gradeShort,
-                item.errorMessage ?? ""
+                scoreStr,
+                gradeStr,
+                errStr
             ].map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"" }
             lines.append(cols.joined(separator: ","))
         }
@@ -748,13 +797,14 @@ final class IPPrivacyAuditService: ObservableObject {
     }
 
     func exportCleanBatchSummary(masked: Bool = false) -> String {
-        let valid = batchItems.filter { $0.isCompleted && $0.errorMessage == nil }
-        guard !valid.isEmpty else { return "暂无批量体检结果" }
+        let valid = batchItems.filter { $0.isCompleted && $0.errorMessage == nil && $0.riskScore != nil }
+        guard !valid.isEmpty else { return "暂无已核实的批量体检结果" }
         var lines: [String] = ["【NetMeter 批量节点纯净度体检（按风险从低到高）】"]
         for (i, item) in valid.enumerated() {
             let ipShown = masked ? Fmt.maskIP(item.resolvedIP, masked: true) : item.resolvedIP
             let nat = item.isNativeIP == true ? "原生" : (item.isNativeIP == false ? "广播" : "未知")
-            lines.append("\(i + 1). [\(item.gradeShort) 级 · 风险 \(item.riskScore)%] \(item.flagEmoji) \(ipShown) | \(item.dualISPClass.rawValue) · \(nat) | \(item.locationText) (\(item.asnText))")
+            let score = item.riskScore ?? 0
+            lines.append("\(i + 1). [\(item.gradeShort) 级 · 风险 \(score)] \(item.flagEmoji) \(ipShown) | \(item.dualISPClass.rawValue) · \(nat) | \(item.locationText) (\(item.asnText))")
         }
         return lines.joined(separator: "\n")
     }
@@ -764,10 +814,12 @@ final class IPPrivacyAuditService: ObservableObject {
             return nil
         }
         let unlocked = streamingItems.filter { $0.state == .unlocked || $0.state == .partial }.count
+        let gptLoc = aiEvaluation.chatgptExitLoc
         let gptOK = streamingItems.first(where: { $0.id == "ul_chatgpt" })?.state == .unlocked
-            || (!aiEvaluation.chatgptExitLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(aiEvaluation.chatgptExitLoc.prefix(2))))
+            || (aiEvaluation.isEvaluated && gptLoc != "—" && !gptLoc.isEmpty && !gptLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(gptLoc.prefix(2))))
+        let claudeLoc = aiEvaluation.claudeExitLoc
         let claudeOK = streamingItems.first(where: { $0.id == "ul_claude" })?.state == .unlocked
-            || (!aiEvaluation.claudeExitLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(aiEvaluation.claudeExitLoc.prefix(2))))
+            || (aiEvaluation.isEvaluated && claudeLoc != "—" && !claudeLoc.isEmpty && !claudeLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(claudeLoc.prefix(2))))
 
         let latencies = splitItems.compactMap(\.latencyMs)
         let avgMs: Double? = latencies.isEmpty ? nil : (latencies.reduce(0, +) / Double(latencies.count))
@@ -883,6 +935,22 @@ final class IPPrivacyAuditService: ObservableObject {
                 systemTimezone: sysTZ,
                 exitTimezone: "—",
                 findings: ["未能获取到全局出口 IP 画像，请检查当前网络连接。"]
+            )
+        }
+
+        // GeoIP 全部失败仅拿到兜底占位画像时，严禁按原生住宅打 100 分满分！
+        let isSyntheticFallback = p.countryCode.isEmpty && (p.isp == "基础连通正常" || p.country == "公网出口")
+        if isSyntheticFallback {
+            return AIRiskEvaluation(
+                trustScore: 50,
+                gradeLabel: "GeoIP 未核实 · 暂不评分",
+                level: .notice,
+                chatgptExitLoc: gptLoc,
+                claudeExitLoc: claudeLoc,
+                timezoneConsistent: false,
+                systemTimezone: sysTZ,
+                exitTimezone: "未知",
+                findings: ["外部 GeoIP 情报源全部超时或受限，无法核实当前出口的机房/代理属性，暂不评定高纯净度，请稍后复测。"]
             )
         }
 
@@ -1082,7 +1150,14 @@ final class IPPrivacyAuditService: ObservableObject {
                 parsedExitIP = (dataObj["addr"] as? String) ?? ""
                 let country = (dataObj["country"] as? String) ?? ""
                 let prov = (dataObj["province"] as? String) ?? ""
-                parsedLoc = (country == "中国" || !prov.isEmpty) ? "CN · \(prov)" : country
+                let isHKTWMO = prov.contains("香港") || prov.contains("澳门") || prov.contains("澳門") || prov.contains("台湾") || prov.contains("台灣")
+                if country == "中国" && !isHKTWMO {
+                    parsedLoc = prov.isEmpty ? "CN" : "CN · \(prov)"
+                } else if isHKTWMO {
+                    parsedLoc = prov
+                } else {
+                    parsedLoc = country
+                }
             }
 
             // 实锤判定真实走国内直连还是代理分流（不盲猜 item.category == .domestic）
@@ -1223,7 +1298,8 @@ final class IPPrivacyAuditService: ObservableObject {
                 }
                 for await item in group {
                     if let item {
-                        observed[item.dnsIP] = item
+                        // 使用 item.id (dnsIP|ednsSubnet) 做键，避免后到的无 ECS 记录覆盖已检出的 ECS 泄露
+                        observed[item.id] = item
                     }
                 }
             }
@@ -1405,17 +1481,48 @@ final class IPPrivacyAuditService: ObservableObject {
                 leakedRealIPs: leakedArray
             )
         } else if hasProxyOrTUN {
-            let anyProxyMatched = stunList.contains { $0.reflexiveIP == proxyIP && !proxyIP.isEmpty }
-            report = WebRTCAuditReport(
-                isCompleted: true,
-                level: .normal,
-                headline: anyProxyMatched ? "未发现 WebRTC 泄露（全部 STUN 均走代理或已阻断）" : "未发现真实宽带 IP 泄露（UDP STUN 已隔离）",
-                detail: "多节点海外/国内 STUN 与 WebKit RTCPeerConnection 浏览器实测均未暴露你的真实运营商公网地址，内网地址亦由 mDNS 机制保护。",
-                stunResults: stunList,
-                webKitHostCandidates: iceResult.hostCandidates,
-                webKitPublicCandidates: iceResult.publicIPs,
-                leakedRealIPs: []
-            )
+            let totalCount = stunList.count
+            let matchedProxyCount = stunList.filter { !proxyIP.isEmpty && $0.reflexiveIP == proxyIP }.count
+            let respondedCount = stunList.filter { $0.reflexiveIP != nil }.count
+            let timeoutCount = max(0, totalCount - respondedCount)
+            let hasBrowserSample = !iceResult.publicIPs.isEmpty || !iceResult.hostCandidates.isEmpty
+            let browserNote = hasBrowserSample ? "浏览器已采集到 ICE 候选且无泄露" : "浏览器未返回 ICE 候选（可能被系统/WebKit 限制）"
+
+            if respondedCount == 0 && !hasBrowserSample {
+                report = WebRTCAuditReport(
+                    isCompleted: true,
+                    level: .notice,
+                    headline: "STUN 探测全部超时（0/\(totalCount)）且无浏览器候选，无法确认是否已隔离",
+                    detail: "当前所有 UDP STUN 节点均未响应，\(browserNote)；可能是网络阻断或临时超时，建议联网后复测，勿直接视为已安全隔离。",
+                    stunResults: stunList,
+                    webKitHostCandidates: iceResult.hostCandidates,
+                    webKitPublicCandidates: iceResult.publicIPs,
+                    leakedRealIPs: []
+                )
+            } else if totalCount > 0 && matchedProxyCount == totalCount {
+                report = WebRTCAuditReport(
+                    isCompleted: true,
+                    level: .normal,
+                    headline: "未发现 WebRTC 泄露（\(matchedProxyCount)/\(totalCount) 节点全部走代理）",
+                    detail: "全部 \(totalCount) 个海外/国内 STUN 节点均返回代理出口 IP，\(browserNote)。",
+                    stunResults: stunList,
+                    webKitHostCandidates: iceResult.hostCandidates,
+                    webKitPublicCandidates: iceResult.publicIPs,
+                    leakedRealIPs: []
+                )
+            } else {
+                // 部分匹配 + 部分超时/未知地址绝不夸大为「全部走代理」（修复 #4）
+                report = WebRTCAuditReport(
+                    isCompleted: true,
+                    level: .notice,
+                    headline: "部分 STUN 节点未确认（\(matchedProxyCount)/\(totalCount) 匹配代理 · \(timeoutCount) 超时）",
+                    detail: "已响应 \(respondedCount)/\(totalCount) 个节点且未命中已知宽带公网 IP，但有 \(timeoutCount) 个节点超时或返回未知地址，\(browserNote)。",
+                    stunResults: stunList,
+                    webKitHostCandidates: iceResult.hostCandidates,
+                    webKitPublicCandidates: iceResult.publicIPs,
+                    leakedRealIPs: []
+                )
+            }
         } else {
             report = WebRTCAuditReport(
                 isCompleted: true,

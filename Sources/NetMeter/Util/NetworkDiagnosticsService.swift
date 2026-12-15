@@ -150,13 +150,10 @@ final class NetworkDiagnosticsService: ObservableObject {
     @Published var activeTunnels: [ActiveTunnelInfo] = []
 
     var primaryInterfaceKind: HoveredInterfaceKind {
-        if hardwareStatus.ethernetConnected && !hardwareStatus.wifiConnected {
+        if hardwareStatus.ethernetConnected {
             return .ethernet
         }
-        if hardwareStatus.wifiConnected {
-            return .wifi
-        }
-        return hardwareStatus.ethernetConnected ? .ethernet : .wifi
+        return .wifi
     }
 
     func detail(for kind: HoveredInterfaceKind) -> NetworkInterfaceDetail {
@@ -484,13 +481,15 @@ final class NetworkDiagnosticsService: ObservableObject {
     }
 
     private nonisolated static func runSinglePingSync(host: String, boundInterface: String? = nil, waitMs: Int = 1000) -> Double? {
-        var args = ["-n", "-c", "1", "-W", "\(waitMs)"]
+        let isIPv6 = host.contains(":")
+        let executable = isIPv6 ? "/sbin/ping6" : "/sbin/ping"
+        var args = isIPv6 ? ["-n", "-c", "1"] : ["-n", "-c", "1", "-W", "\(waitMs)"]
         if let bsd = boundInterface, !bsd.isEmpty {
-            args += ["-b", bsd]
+            args += [isIPv6 ? "-I" : "-b", bsd]
         }
         args.append(host)
         guard let out = SafeProcessRunner.run(
-            executable: "/sbin/ping",
+            executable: executable,
             arguments: args,
             timeout: Double(waitMs) / 1000.0 + 0.6
         ), !out.timedOut, out.status == 0,
@@ -2139,19 +2138,23 @@ final class NetworkDiagnosticsService: ObservableObject {
             physHop = LinkHopMetric(title: "有线连接", detail: spd, latencyMs: nil, level: .normal)
         } else if wifi.isConnected {
             primaryBSD = wifi.bsdName
-            let rssi = wifi.wifiDetail?.rssiDbm ?? -55
-            let snr = wifi.wifiDetail?.snrDb ?? 35
-            let lvl: InsightLevel
-            if snr >= 26 && rssi >= -67 {
-                lvl = .normal
-            } else if snr >= 15 && rssi >= -77 {
-                lvl = .notice
-                score -= 14
+            if let rssi = wifi.wifiDetail?.rssiDbm, let snr = wifi.wifiDetail?.snrDb {
+                let lvl: InsightLevel
+                if snr >= 26 && rssi >= -67 {
+                    lvl = .normal
+                } else if snr >= 15 && rssi >= -77 {
+                    lvl = .notice
+                    score -= 14
+                } else {
+                    lvl = .anomaly
+                    score -= 32
+                }
+                physHop = LinkHopMetric(title: "Wi‑Fi 信号", detail: "\(rssi)dBm · SNR \(snr)dB", latencyMs: nil, level: lvl)
             } else {
-                lvl = .anomaly
-                score -= 32
+                // CoreWLAN 无法读取 RSSI/SNR 时绝不伪造 -55dBm 健康值
+                score -= 6
+                physHop = LinkHopMetric(title: "Wi‑Fi 信号", detail: "已连接 · 信号未读取", latencyMs: nil, level: .notice)
             }
-            physHop = LinkHopMetric(title: "Wi‑Fi 信号", detail: "\(rssi)dBm · SNR \(snr)dB", latencyMs: nil, level: lvl)
         } else {
             return SegmentedLinkHealth(
                 score: 0,
@@ -2325,7 +2328,8 @@ final class NetworkDiagnosticsService: ObservableObject {
     }
 
     private nonisolated static func detectCaptivePortalSync(interfaceBSD: String) -> Bool {
-        var args = ["-s", "-L", "--max-redirs", "0", "--max-time", "2.2"]
+        // 不使用 -L --max-redirs 0（遇到 302 跳转时 curl 会以退出码 47 失败导致 30x 分支不可达）
+        var args = ["-s", "--max-time", "2.2"]
         if !interfaceBSD.isEmpty {
             args += ["--interface", interfaceBSD, "--noproxy", "*"]
         }

@@ -974,29 +974,58 @@ final class NetworkControlService: ObservableObject {
         savePersistedConfig()
     }
 
-    func handleActiveNetworkContext(ssid: String, isHotspot: Bool) {
-        let triggerKey = "\(ssid)|\(isHotspot)"
-        guard !triggerKey.isEmpty, triggerKey != "|false", triggerKey != lastAutoAppliedSSIDKey else { return }
-        lastAutoAppliedSSIDKey = triggerKey
+    func handleActiveNetworkContext(ssid: String, isHotspot: Bool, interfaceName: String = "") {
+        let trimmedSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedSSID.isEmpty && !isHotspot {
+            // 离线或断开 Wi-Fi 时重置去重键，确保后续重连可再次触发（修复 #20）
+            lastAutoAppliedSSIDKey = ""
+            return
+        }
+
+        let triggerKey = "\(trimmedSSID)|\(isHotspot)|\(interfaceName)"
+        guard triggerKey != lastAutoAppliedSSIDKey else { return }
 
         let matched = ssidRules.first { rule in
             guard rule.isEnabled else { return false }
             if rule.matchSSID == "__HOTSPOT__" && isHotspot { return true }
-            return !ssid.isEmpty && rule.matchSSID.caseInsensitiveCompare(ssid) == .orderedSame
+            return !trimmedSSID.isEmpty && rule.matchSSID.caseInsensitiveCompare(trimmedSSID) == .orderedSame
         }
-        guard let rule = matched else { return }
+        guard let rule = matched else {
+            lastAutoAppliedSSIDKey = triggerKey
+            return
+        }
+
+        // 严格按触发连接的接口名解析目标网络服务；若已指定接口名但未唯一匹配则直接中止，绝不回退误改其他网卡（修复 #20）
+        let targetServiceName: String? = {
+            if !interfaceName.isEmpty {
+                let byDevice = services.filter { $0.bsdDevice == interfaceName }
+                return byDevice.count == 1 ? byDevice[0].serviceName : nil
+            }
+            let wifiServices = services.filter {
+                $0.serviceName.localizedCaseInsensitiveContains("wi-fi")
+                    || $0.serviceName.localizedCaseInsensitiveContains("airport")
+            }
+            return wifiServices.count == 1 ? wifiServices[0].serviceName : nil
+        }()
+
+        guard let resolvedService = targetServiceName else {
+            showFeedback("Wi-Fi 自动化未找到唯一匹配的无线网卡服务，已跳过以防误改其他网卡", isError: true)
+            return
+        }
+
+        lastAutoAppliedSSIDKey = triggerKey
 
         if let dnsId = rule.dnsPresetId,
            let preset = allDNSPresets.first(where: { $0.id == dnsId }) {
-            applyDNSPreset(preset)
+            applyDNSPreset(preset, serviceName: resolvedService)
         }
         switch rule.proxyAction {
         case .keep:
             break
         case .disableProxy:
-            setUnifiedSystemProxy(enabled: false)
+            setUnifiedSystemProxy(enabled: false, serviceName: resolvedService)
         case .enableLocalProxy:
-            setUnifiedSystemProxy(enabled: true, host: "127.0.0.1", port: rule.localProxyPort)
+            setUnifiedSystemProxy(enabled: true, host: "127.0.0.1", port: rule.localProxyPort, serviceName: resolvedService)
         }
     }
 
@@ -1072,7 +1101,13 @@ final class NetworkControlService: ObservableObject {
                 }
                 return
             }
-            let unmanaged = Self.stripManagedHostsBlock(from: original)
+            guard let unmanaged = Self.stripManagedHostsBlockSafely(from: original) else {
+                DispatchQueue.main.async {
+                    self?.isBusy = false
+                    self?.showFeedback("检测到 /etc/hosts 托管块标记不完整或重复，为保护您原有的 Hosts 条目已中止写入", isError: true)
+                }
+                return
+            }
 
             var merged = unmanaged.trimmingCharacters(in: .newlines) + "\n"
             if !activeProfiles.isEmpty {
@@ -1150,23 +1185,36 @@ final class NetworkControlService: ObservableObject {
     ::1             localhost
     """
 
-    private nonisolated static func stripManagedHostsBlock(from raw: String) -> String {
+    /// 严格校验 Hosts 托管起止标记：遇到缺失结束标记、倒序、嵌套或重复标记一律返回 nil 中止写入，杜绝误删用户原有条目（修复 #8）
+    nonisolated static func stripManagedHostsBlockSafely(from raw: String) -> String? {
         let startMarker = "# === NetMeter Hosts Managed Start ==="
         let endMarker = "# === NetMeter Hosts Managed End ==="
         var outLines: [String] = []
         var inside = false
+        var blockCount = 0
         for line in raw.components(separatedBy: .newlines) {
-            if line.trimmingCharacters(in: .whitespaces) == startMarker {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == startMarker {
+                if inside || blockCount >= 1 {
+                    return nil // 嵌套或重复开始标记
+                }
                 inside = true
+                blockCount += 1
                 continue
             }
-            if line.trimmingCharacters(in: .whitespaces) == endMarker {
+            if trimmed == endMarker {
+                if !inside {
+                    return nil // 倒序或多余结束标记
+                }
                 inside = false
                 continue
             }
             if !inside {
                 outLines.append(line)
             }
+        }
+        if inside {
+            return nil // 缺少结束标记
         }
         return outLines.joined(separator: "\n")
     }
@@ -1277,7 +1325,7 @@ final class NetworkControlService: ObservableObject {
         }()
 
         let rawHosts = (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? defaultSystemHostsHeader
-        let unmanaged = stripManagedHostsBlock(from: rawHosts).trimmingCharacters(in: .newlines)
+        let unmanaged = (stripManagedHostsBlockSafely(from: rawHosts) ?? rawHosts).trimmingCharacters(in: .newlines)
 
         return FullControlSnapshot(
             services: parsedServices,

@@ -50,59 +50,73 @@ struct IPPurityEnhancedDossierPanel: View {
                     .font(DS.Typography.secondary)
                     .foregroundStyle(.secondary)
             } else if dossier.isLoaded {
-                // 五段式风险光谱刻度条（0 - 15 - 30 - 55 - 75 - 100）
-                riskSpectrumGauge(score: dossier.riskScore, grade: dossier.riskGrade, level: dossier.riskLevel)
+                if dossier.isRiskVerified, let score = dossier.riskScore {
+                    // 五段式风险光谱刻度条（0 - 15 - 30 - 55 - 75 - 100）
+                    riskSpectrumGauge(score: score, grade: dossier.riskGrade, level: dossier.riskLevel)
 
-                // 纯净 / 风控比双色条 + ASN/Company 类型说明
-                VStack(alignment: .leading, spacing: 4) {
+                    // 纯净 / 风控比双色条 + ASN/Company 类型说明
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(String(format: "纯净参考 %.0f", dossier.cleanPercent))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.Glass.Accent.emerald)
+                            Spacer()
+                            if !dossier.asnType.isEmpty || !dossier.companyType.isEmpty {
+                                Text(verbatim: "ASN: \(dossier.asnType.isEmpty ? "—" : dossier.asnType.uppercased()) · 组织: \(dossier.companyType.isEmpty ? "—" : dossier.companyType.uppercased())")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(String(format: "风险权重 %.0f", dossier.riskPercent))
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(dossier.riskLevel.color)
+                        }
+
+                        GeometryReader { geo in
+                            let w = max(20, geo.size.width)
+                            let cleanW = w * CGFloat(min(100, max(0, dossier.cleanPercent)) / 100.0)
+                            HStack(spacing: 1.5) {
+                                Capsule()
+                                    .fill(DS.Glass.Accent.emerald.opacity(0.85))
+                                    .frame(width: max(3, cleanW))
+                                Capsule()
+                                    .fill(DS.Glass.Accent.coral.opacity(0.85))
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                } else {
                     HStack(spacing: 6) {
-                        Text(String(format: "纯净度 %.0f%%", dossier.cleanPercent))
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(DS.Glass.Accent.emerald)
-                        Spacer()
-                        if !dossier.asnType.isEmpty || !dossier.companyType.isEmpty {
-                            Text(verbatim: "ASN: \(dossier.asnType.isEmpty ? "—" : dossier.asnType.uppercased()) · 组织: \(dossier.companyType.isEmpty ? "—" : dossier.companyType.uppercased())")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(String(format: "风控值 %.0f%%", dossier.riskPercent))
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(dossier.riskLevel.color)
+                        DSStatusBadge(level: .notice, customText: "风控未核实")
+                        Text(verbatim: dossier.failureNote.isEmpty ? "外部风控情报源未响应，暂不评定风险等级" : dossier.failureNote)
+                            .font(DS.Typography.secondary)
+                            .foregroundStyle(.secondary)
                     }
-
-                    GeometryReader { geo in
-                        let w = max(20, geo.size.width)
-                        let cleanW = w * CGFloat(min(100, max(0, dossier.cleanPercent)) / 100.0)
-                        HStack(spacing: 1.5) {
-                            Capsule()
-                                .fill(DS.Glass.Accent.emerald.opacity(0.85))
-                                .frame(width: max(3, cleanW))
-                            Capsule()
-                                .fill(DS.Glass.Accent.coral.opacity(0.85))
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .frame(height: 5)
                 }
 
-                // 5 源国内外地理位置交叉比对表
-                if !dossier.geoRows.isEmpty {
+                // 同一 IP 多源地理位置交叉比对表 + 当前本机国内分流视角（分开展示，避免分流误报送中，修复 #14）
+                if !dossier.geoRows.isEmpty || dossier.currentExitBilibiliRow != nil {
                     Divider().opacity(0.45)
 
                     VStack(alignment: .leading, spacing: 6) {
+                        let nonRIRCount = dossier.geoRows.filter { !$0.isRIRSource && !$0.countryCode.isEmpty }.count
                         HStack(spacing: 6) {
-                            Text("国内外 5 源地理位置交叉比对")
+                            Text("同一 IP 多源地理交叉比对")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             DSStatusBadge(
-                                level: dossier.isSuspectedCNDrift ? .anomaly : (dossier.hasCountryDrift ? .notice : .normal),
-                                customText: dossier.isSuspectedCNDrift
-                                    ? "疑似送中 / 定位漂移"
-                                    : (dossier.hasCountryDrift ? "多源国家不一致" : "多源定位一致")
+                                level: nonRIRCount < 2
+                                    ? .notice
+                                    : (dossier.isSuspectedCNDrift ? .anomaly : (dossier.hasCountryDrift ? .notice : .normal)),
+                                customText: nonRIRCount < 2
+                                    ? "样本不足（未核实）"
+                                    : (dossier.isSuspectedCNDrift
+                                        ? "疑似送中 / 定位漂移"
+                                        : (dossier.hasCountryDrift ? "多源国家不一致" : "多源定位一致"))
                             )
                         }
 
@@ -111,35 +125,22 @@ struct IPPurityEnhancedDossierPanel: View {
                             spacing: 6
                         ) {
                             ForEach(dossier.geoRows) { row in
-                                HStack(spacing: 6) {
-                                    Text(verbatim: row.sourceName)
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(row.isDomesticSource ? DS.Glass.Accent.amber : .secondary)
-                                        .frame(width: 82, alignment: .leading)
-                                        .lineLimit(1)
-
-                                    Text(verbatim: row.flagEmoji)
-                                        .font(.system(size: 12))
-
-                                    Text(verbatim: row.locationText)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.primary.opacity(0.92))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.035))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                                        .strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.6)
-                                )
+                                geoRowCell(row)
                             }
+                        }
+
+                        if let bili = dossier.currentExitBilibiliRow {
+                            HStack(spacing: 6) {
+                                Text("国内分流出口参考")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(DS.Glass.Accent.amber)
+                                Text(verbatim: "· \(bili.sourceName): \(bili.flagEmoji) \(bili.locationText)")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.top, 2)
                         }
 
                         if !dossier.driftSummary.isEmpty {
@@ -156,6 +157,37 @@ struct IPPurityEnhancedDossierPanel: View {
         .overlay(
             RoundedRectangle(cornerRadius: DS.Glass.Radius.md, style: .continuous)
                 .strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.75)
+        )
+    }
+
+    private func geoRowCell(_ row: GeoCrossCheckRow) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: row.sourceName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(row.isDomesticSource ? DS.Glass.Accent.amber : .secondary)
+                .frame(width: 82, alignment: .leading)
+                .lineLimit(1)
+
+            Text(verbatim: row.flagEmoji)
+                .font(.system(size: 12))
+
+            Text(verbatim: row.locationText)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
+                .strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.6)
         )
     }
 
@@ -445,8 +477,8 @@ struct BatchIPAuditCard: View {
             .frame(width: 150, alignment: .leading)
 
             HStack(spacing: 5) {
-                if item.isCompleted && item.errorMessage == nil {
-                    Text(verbatim: "\(item.riskScore)%")
+                if item.isCompleted, item.errorMessage == nil, let score = item.riskScore {
+                    Text(verbatim: "\(score)")
                         .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(item.riskLevel.color)
@@ -456,7 +488,9 @@ struct BatchIPAuditCard: View {
                         .frame(width: 18, height: 18)
                         .background(item.riskLevel.color, in: Circle())
                 } else {
-                    Text("—").foregroundStyle(.tertiary)
+                    Text("未核实")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
                 }
             }
             .frame(width: 96, alignment: .trailing)

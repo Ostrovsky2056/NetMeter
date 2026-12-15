@@ -197,7 +197,17 @@ final class AIGuardService: ObservableObject {
     @Published var isVerifyingAIRoute: Bool = false
     @Published var isAuditingLocalEnv: Bool = false
     @Published var isRunningFullCheckup: Bool = false
-    @Published var lastObservationStatusText: String = "默认不自动发送公网探测请求；点击右上角「检查当前出口」按需观测"
+    @Published var lastObservationStatusText: String = "开启自动复测时会在打开页面或切网时核验出口；关闭后仅在点击「检查当前出口」时探测"
+
+    /// AI 护航第一批能力：一键诊断 · 官方状态页 · 基线对比 · 恢复提醒 · 7 天脱敏时间线
+    let diagnosis = AIGuardDiagnosisService()
+    /// AI 护航高频主屏：本地只读 Claude Code / Codex 用量、费用估算与 5 小时窗口倒计时
+    let usageTelemetry = AIUsageTelemetryService()
+    var currentNetworkGeneration: UInt64 { networkGeneration }
+
+    private var gatewayProbeGeneration: UInt64 = 0
+    private var sleepObserver: NSObjectProtocol? = nil
+    private var wakeObserver: NSObjectProtocol? = nil
 
     // MARK: - Internal Serial Coordinator & Event Monitors
 
@@ -284,6 +294,24 @@ final class AIGuardService: ObservableObject {
                 providerTag: "googleapis.com",
                 endpointURL: "https://generativelanguage.googleapis.com"
             ),
+            AIGatewayHealthItem(
+                id: "grok",
+                name: "Grok / xAI API",
+                providerTag: "api.x.ai",
+                endpointURL: "https://api.x.ai/v1/models"
+            ),
+            AIGatewayHealthItem(
+                id: "deepseek",
+                name: "DeepSeek API",
+                providerTag: "api.deepseek.com",
+                endpointURL: "https://api.deepseek.com"
+            ),
+            AIGatewayHealthItem(
+                id: "copilot",
+                name: "GitHub Copilot",
+                providerTag: "api.githubcopilot.com",
+                endpointURL: "https://api.githubcopilot.com"
+            ),
         ]
     }
 
@@ -308,6 +336,26 @@ final class AIGuardService: ObservableObject {
         self.pathMonitor = monitor
 
         installConfigDirectoryVnodeWatchers()
+
+        // 休眠期间停止恢复提醒计时采样，唤醒后记录事件并避免旧监听跨休眠误报
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.diagnosis.handleSystemWillSleep()
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.diagnosis.handleSystemDidWake()
+            }
+        }
     }
 
     private func installConfigDirectoryVnodeWatchers() {
@@ -360,14 +408,22 @@ final class AIGuardService: ObservableObject {
 
     private func handleEnvironmentInvalidation(reason: String) {
         networkGeneration &+= 1
+        gatewayProbeGeneration &+= 1
         activeCheckTask?.cancel()
         activeCheckTask = nil
+        activeGatewayTask?.cancel()
+        activeGatewayTask = nil
         autoReprobeWorkItem?.cancel()
         autoReprobeWorkItem = nil
         isVerifyingAIRoute = false
+        isProbingGateways = false
+        for idx in gatewayItems.indices {
+            gatewayItems[idx].isChecking = false
+        }
 
         splitExitComparison.markAllStale()
         stunDualTrack.markStale()
+        diagnosis.handleNetworkInvalidation(reason: reason, newGeneration: networkGeneration)
         let stamp = Fmt.timeHMSFormatter.string(from: Date())
 
         if isPageCurrentlyVisible {
@@ -453,14 +509,17 @@ final class AIGuardService: ObservableObject {
             refreshNotificationAuthStatus()
             refreshPassiveLocalAuditAsync(diagnostics: diagnostics, ipAudit: ipAudit)
             scanLocalLLMExposuresAsync()
+            usageTelemetry.refreshIfNeeded()
             triggerProcessTableScanOffMain(
                 connections: connections,
                 discoveredProxyPorts: discoveredProxyPorts,
                 diagnostics: diagnostics,
                 force: true
             )
-            // 打开「AI 出口保护」页面时，若当前代次尚未检测或网络已切换，立即自动检测一次（不设后台轮询定时器）
-            if !isVerifyingAIRoute && (!splitExitComparison.claudeWeb.isReady || splitExitComparison.claudeWeb.state == .staleAfterNetworkChange) {
+            // 仅在开启自动复测时打开页面自动核验，关闭后严格进入纯手动模式（修复 A2）
+            if autoReprobeOnNetworkChange,
+               !isVerifyingAIRoute,
+               (!splitExitComparison.claudeWeb.isReady || splitExitComparison.claudeWeb.state == .staleAfterNetworkChange) {
                 runExitAndBypassCheck(
                     discoveredProxyPorts: discoveredProxyPorts,
                     diagnostics: diagnostics,
@@ -469,10 +528,15 @@ final class AIGuardService: ObservableObject {
                 )
             }
         } else {
-            // 退出页面时若未开启自动提醒，取消未完成的手动测速任务并清空高频列表刷新
+            // 退出页面时若未开启自动提醒，取消未完成的手动网关探测并复位全部行 isChecking 状态（修复 A1）
             if !isShieldEnabled {
+                gatewayProbeGeneration &+= 1
                 activeGatewayTask?.cancel()
+                activeGatewayTask = nil
                 isProbingGateways = false
+                for idx in gatewayItems.indices {
+                    gatewayItems[idx].isChecking = false
+                }
             }
         }
     }
@@ -790,9 +854,10 @@ final class AIGuardService: ObservableObject {
         let targetEnable = !cliNetblockStatus.isNetblocked
         cliNetblockStatus.isBusy = true
 
+        let liveTUN = cachedHasLiveTUN
         workerQueue.async { [weak self] in
             let res = AICLIEnvironmentAuditor.setCLINetblockSync(enable: targetEnable)
-            let clashRep = AICLIEnvironmentAuditor.inspectClashRuntimeReadOnlySync(hasLiveTUN: true)
+            let clashRep = AICLIEnvironmentAuditor.inspectClashRuntimeReadOnlySync(hasLiveTUN: liveTUN)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.cliNetblockStatus = clashRep.netblock
@@ -1204,7 +1269,11 @@ final class AIGuardService: ObservableObject {
                     advice: "请开启代理 TUN 虚拟网卡或检查 AI 域名分流规则"
                 )
             } else if claude.state == .restrictedRegionRisk || openai.state == .restrictedRegionRisk {
-                let cc = !claude.countryCode.isEmpty ? claude.countryCode : openai.countryCode
+                let cc: String = {
+                    if claude.state == .restrictedRegionRisk && !claude.countryCode.isEmpty { return claude.countryCode }
+                    if openai.state == .restrictedRegionRisk && !openai.countryCode.isEmpty { return openai.countryCode }
+                    return !claude.countryCode.isEmpty ? claude.countryCode : openai.countryCode
+                }()
                 return AIFingerprintDimension(
                     id: "exit_region",
                     title: "AI 出口地区合规",
@@ -1255,6 +1324,14 @@ final class AIGuardService: ObservableObject {
                     pts -= 4
                     if lvl == .normal { lvl = .notice }
                     badge = "STUN 超时未决"
+                case .inconclusiveNoBaseline:
+                    pts -= 6
+                    if lvl == .normal { lvl = .notice }
+                    badge = "缺直连基线 · 待确认"
+                case .staleAfterNetworkChange:
+                    pts -= 4
+                    if lvl == .normal { lvl = .notice }
+                    badge = "切网后待复测"
                 default:
                     break
                 }
@@ -1427,6 +1504,9 @@ final class AIGuardService: ObservableObject {
     // MARK: - Official Endpoint HTTP Reachability & First-Byte Metrics (URLSessionTaskTransactionMetrics)
 
     func runGatewayHealthProbe() {
+        gatewayProbeGeneration &+= 1
+        let gGen = gatewayProbeGeneration
+        let nGen = networkGeneration
         activeGatewayTask?.cancel()
         isProbingGateways = true
         for idx in gatewayItems.indices {
@@ -1447,11 +1527,73 @@ final class AIGuardService: ObservableObject {
                     results[idx] = updated
                 }
             }
-            if Task.isCancelled { return }
-            guard let self else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.gatewayProbeGeneration == gGen,
+                  self.networkGeneration == nGen else {
+                return
+            }
             self.gatewayItems = results
             self.isProbingGateways = false
         }
+    }
+
+    /// 触发「为什么连不上」一键诊断，自动收集当前物理网卡、DNS、代理/TUN、CLI 配置主机及出口地区
+    func runOneClickDiagnosis(
+        preset: AIDiagnosisPreset? = nil,
+        locationId: String,
+        locationName: String,
+        diagnostics: NetworkDiagnosticsService?
+    ) {
+        let diag = diagnostics ?? cachedDiagnostics
+        let isEth = diag?.primaryInterfaceKind == .ethernet
+        let physicalBSD = isEth
+            ? (diag?.ethernetDetail.bsdName ?? cachedPrimaryPhysicalBSD)
+            : (diag?.wifiDetail.bsdName ?? cachedPrimaryPhysicalBSD)
+        let dnsList = isEth
+            ? (diag?.ethernetDetail.dnsServers ?? [])
+            : (diag?.wifiDetail.dnsServers ?? [])
+        let tunOn = diag?.activeTunnels.contains(where: \.isProxyTunnel) ?? cachedHasLiveTUN
+
+        let proxySummary: String = {
+            let ports = cachedDiscoveredPorts
+            if tunOn && !ports.isEmpty {
+                return "TUN + 本地端口 :\(ports[0])"
+            } else if tunOn {
+                return "TUN 虚拟网卡接管"
+            } else if !ports.isEmpty {
+                return "本地代理端口 :\(ports[0])"
+            }
+            return "未检测到活跃代理"
+        }()
+
+        let cliBaseURL = claudeDeepAudit.envOverrides.first(where: { $0.key == "ANTHROPIC_BASE_URL" })?.maskedValue
+        let exitSnap: AISplitExitLaneResult = {
+            let p = preset ?? diagnosis.selectedPreset
+            switch p {
+            case .codexOpenAI: return splitExitComparison.openAIChatGPT
+            case .claudeCode: return splitExitComparison.claudeWeb
+            default: return splitExitComparison.cloudflareGlobal
+            }
+        }()
+        let exitRegion = !exitSnap.countryCode.isEmpty
+            ? "\(exitSnap.countryCode) · \(exitSnap.locationLabel)"
+            : (exitSnap.isReady ? exitSnap.locationLabel : "待核验")
+        let exitMaskedIP = exitSnap.ip.isEmpty ? "未测" : Fmt.maskIP(exitSnap.ip, masked: true)
+
+        diagnosis.runOneClickDiagnosis(
+            preset: preset,
+            locationId: locationId,
+            locationName: locationName,
+            physicalInterface: physicalBSD,
+            dnsServers: dnsList,
+            proxyModeSummary: proxySummary,
+            tunActive: tunOn,
+            configuredCLIBaseURL: cliBaseURL,
+            exitRegion: exitRegion,
+            exitMaskedIP: exitMaskedIP,
+            networkGeneration: networkGeneration
+        )
     }
 
     private nonisolated static func probeSingleGatewayWithMetrics(_ base: AIGatewayHealthItem) async -> AIGatewayHealthItem {
@@ -1968,15 +2110,18 @@ final class AIGuardService: ObservableObject {
         let trimmed = comm.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        // 1. 提取首个可执行路径 token（兼容含空格的 "/Applications/Cherry Studio.app/Contents/MacOS/..."）
+        // 1. 提取首个可执行路径 token（仅当命令行本身以 .app/Contents/MacOS/ 开头时才按 .app 路径解析，杜绝 `vim /Applications/Claude.app/...` 参数污染）
         let executablePart: String = {
             if let macosRange = trimmed.range(of: ".app/Contents/MacOS/", options: .caseInsensitive) {
-                let afterMacOS = trimmed[macosRange.upperBound...]
-                // 取 MacOS/ 后的二进制名（到参数前为止）
-                if let argSplit = afterMacOS.range(of: " --") ?? afterMacOS.range(of: " -") {
-                    return String(trimmed[..<argSplit.lowerBound])
+                let beforeApp = trimmed[..<macosRange.lowerBound]
+                // 只有在 .app 之前没有普通命令前缀（即必须以 "/" 开头且不含 " /" 参数分隔）才视为 argv[0]
+                if beforeApp.hasPrefix("/") && !beforeApp.contains(" /") {
+                    let afterMacOS = trimmed[macosRange.upperBound...]
+                    if let argSplit = afterMacOS.range(of: " --") ?? afterMacOS.range(of: " -") {
+                        return String(trimmed[..<argSplit.lowerBound])
+                    }
+                    return trimmed
                 }
-                return trimmed
             }
             return trimmed.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? trimmed
         }()
@@ -2012,6 +2157,24 @@ final class AIGuardService: ObservableObject {
             }
             if bundlePrefix.contains("/lm studio.app/") || bundlePrefix.contains("/lmstudio.app/") {
                 return AIProcessSpec(shortBinary: "LMStudio", displayName: "LM Studio", roleTag: "本地推理", isLocalInferenceProduct: true)
+            }
+            if bundlePrefix.contains("/opencode.app/") {
+                return AIProcessSpec(shortBinary: "opencode", displayName: "OpenCode", roleTag: "AI IDE", isLocalInferenceProduct: false)
+            }
+            if bundlePrefix.contains("/trae.app/") {
+                return AIProcessSpec(shortBinary: "Trae", displayName: "Trae", roleTag: "AI IDE", isLocalInferenceProduct: false)
+            }
+            if bundlePrefix.contains("/kiro.app/") {
+                return AIProcessSpec(shortBinary: "Kiro", displayName: "Kiro", roleTag: "AI IDE", isLocalInferenceProduct: false)
+            }
+            if bundlePrefix.contains("/qoder.app/") {
+                return AIProcessSpec(shortBinary: "Qoder", displayName: "Qoder", roleTag: "AI IDE", isLocalInferenceProduct: false)
+            }
+            if bundlePrefix.contains("/perplexity.app/") {
+                return AIProcessSpec(shortBinary: "Perplexity", displayName: "Perplexity", roleTag: "桌面客户端", isLocalInferenceProduct: false)
+            }
+            if bundlePrefix.contains("/poe.app/") {
+                return AIProcessSpec(shortBinary: "Poe", displayName: "Poe", roleTag: "聚合客户端", isLocalInferenceProduct: false)
             }
             // 其他无关 .app（如 Chrome / VSCode / Safari）即便命令行参数出现 claude 字样也直接排除
             return nil
@@ -2052,6 +2215,8 @@ final class AIGuardService: ObservableObject {
             return AIProcessSpec(shortBinary: "codex", displayName: "OpenAI Codex CLI", roleTag: "CLI 工具", isLocalInferenceProduct: false)
         case "grok":
             return AIProcessSpec(shortBinary: "grok", displayName: "Grok CLI", roleTag: "CLI 工具", isLocalInferenceProduct: false)
+        case "opencode":
+            return AIProcessSpec(shortBinary: "opencode", displayName: "OpenCode CLI", roleTag: "CLI 工具", isLocalInferenceProduct: false)
         case "antigravity", "agy":
             return AIProcessSpec(shortBinary: "agy", displayName: "Antigravity", roleTag: "AI Agent", isLocalInferenceProduct: false)
         case "aider":
@@ -2059,6 +2224,9 @@ final class AIGuardService: ObservableObject {
         case "ollama":
             return AIProcessSpec(shortBinary: "ollama", displayName: "Ollama", roleTag: "本地推理", isLocalInferenceProduct: true)
         default:
+            if execBase.hasPrefix("grok-") {
+                return AIProcessSpec(shortBinary: "grok", displayName: "Grok CLI", roleTag: "CLI 工具", isLocalInferenceProduct: false)
+            }
             break
         }
 
