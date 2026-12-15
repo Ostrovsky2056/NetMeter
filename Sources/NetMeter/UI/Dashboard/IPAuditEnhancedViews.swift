@@ -241,19 +241,19 @@ struct IPPurityEnhancedDossierPanel: View {
             }
             .frame(height: 14)
 
-            HStack {
-                Text("0")
-                Spacer()
-                Text("15")
-                Spacer()
-                Text("30")
-                Spacer()
-                Text("55")
-                Spacer()
-                Text("75")
-                Spacer()
-                Text("100")
+            // 按真实比例定位刻度（0 / 15 / 30 / 55 / 75 / 100），确保与上方五段色条及指针位置严格对齐
+            GeometryReader { geo in
+                let w = max(60, geo.size.width)
+                ZStack(alignment: .leading) {
+                    Text("0").position(x: 4, y: 6)
+                    Text("15").position(x: w * 0.15, y: 6)
+                    Text("30").position(x: w * 0.30, y: 6)
+                    Text("55").position(x: w * 0.55, y: 6)
+                    Text("75").position(x: w * 0.75, y: 6)
+                    Text("100").position(x: w - 10, y: 6)
+                }
             }
+            .frame(height: 12)
             .font(.system(size: 9.5, design: .monospaced))
             .foregroundStyle(.tertiary)
         }
@@ -285,7 +285,7 @@ struct BatchIPAuditCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("批量 IP / 节点并发纯净度体检")
                             .font(DS.Typography.sectionTitle)
-                        Text("一次最多并发检测 20 条，支持粘贴 IP、域名、https:// 链接或 ip:port:user:pass 代理串，自动按风险值从低到高排序")
+                        Text("单次最多 20 目标（5 并发），支持粘贴 IP、域名、https:// 链接或 ip:port:user:pass 代理串，自动按风险值从低到高排序")
                             .font(DS.Typography.secondary)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

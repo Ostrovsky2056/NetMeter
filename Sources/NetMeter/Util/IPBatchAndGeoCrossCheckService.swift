@@ -329,9 +329,12 @@ enum IPBatchAndGeoEngine {
         if !expectedIP.isEmpty && !sameCanonicalIP(returnedIP, expectedIP) {
             return nil
         }
-        let hasASN = (obj["asn"] as? [String: Any]) != nil
-        let hasCompany = (obj["company"] as? [String: Any]) != nil
-        let hasLocation = (obj["location"] as? [String: Any]) != nil
+        let asnDict = obj["asn"] as? [String: Any]
+        let compDict = obj["company"] as? [String: Any]
+        let locDict = obj["location"] as? [String: Any]
+        let hasASN = (asnDict?.isEmpty == false)
+        let hasCompany = (compDict?.isEmpty == false)
+        let hasLocation = (locDict?.isEmpty == false)
         guard hasASN || hasCompany || hasLocation else {
             return nil
         }
@@ -383,8 +386,9 @@ enum IPBatchAndGeoEngine {
     }
 
     private static func fetchRIPEstatRIR(ip: String, session: URLSession) async -> (registry: String, countryCode: String)? {
+        // 必须带 &lod=2，否则 RIPEstat 默认响应不包含 country 字段
         guard let encoded = ip.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://stat.ripe.net/data/rir/data.json?resource=\(encoded)") else { return nil }
+              let url = URL(string: "https://stat.ripe.net/data/rir/data.json?resource=\(encoded)&lod=2") else { return nil }
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

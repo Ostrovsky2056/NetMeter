@@ -444,7 +444,7 @@ enum IPAllInOneProbesEngine {
         let summary: String = {
             let natDesc = nativeness.isEvaluated
                 ? (nativeness.isNativeIP ? "WHOIS 注册地与落地一致（原生 IP）" : "WHOIS 注册在 \(nativeness.whoisCountryCode) 而落地在 \(geoCountryCode)（BGP 广播 IP）")
-                : "已完成原生性核验"
+                : "原生性待核验"
             if !hits.isEmpty {
                 let names = hits.map(\.provider).joined(separator: "、")
                 return "当前出口 IP 被 \(names) 标记为垃圾邮件/扫描或恶意代理源，极易遭遇 Cloudflare 五秒盾验证码或服务封号，建议切换节点。"
@@ -512,9 +512,8 @@ enum IPAllInOneProbesEngine {
             ("Spamhaus ZEN", "zen.spamhaus.org", "反垃圾与僵尸网络"),
             ("SpamCop BL", "bl.spamcop.net", "恶意发信与滥用源"),
             ("Barracuda RBL", "b.barracudacentral.org", "梭子鱼全球信誉库"),
-            ("SORBS DNSBL", "dnsbl.sorbs.net", "开放代理与肉鸡库"),
             ("DroneBL", "dnsbl.dronebl.org", "CC 攻击与扫描源"),
-            ("Tor Exit List", "tor.dan.me.uk", "洋葱路由出口节点"),
+            ("Tor 节点库", "tor.dan.me.uk", "Tor 入口/中继/出口节点"),
         ]
 
         var results: [DNSBLNodeItem] = []
@@ -533,12 +532,13 @@ enum IPAllInOneProbesEngine {
                             outcome = dohOutcome
                         }
                     } else if case .rateLimited = outcome {
-                        if let dohOutcome = await queryDoHDNSBLFallback(qname: qname),
-                           case .clean = dohOutcome {
-                            outcome = dohOutcome
-                        } else if let dohOutcome = await queryDoHDNSBLFallback(qname: qname),
-                                  case .listed = dohOutcome {
-                            outcome = dohOutcome
+                        if let dohOutcome = await queryDoHDNSBLFallback(qname: qname) {
+                            switch dohOutcome {
+                            case .clean, .listed:
+                                outcome = dohOutcome
+                            default:
+                                break
+                            }
                         }
                     }
                     let item: DNSBLNodeItem
@@ -665,6 +665,10 @@ enum IPAllInOneProbesEngine {
                         sawRateLimited = ans
                         break
                     }
+                    // Spamhaus PBL (127.0.0.10 / 127.0.0.11) 仅为正常住宅宽带动态 IP 策略段，不代表恶意拉黑
+                    if ans == "127.0.0.10" || ans == "127.0.0.11" {
+                        return .clean
+                    }
                     if ans.hasPrefix("127.") {
                         return .listed(ans)
                     }
@@ -710,22 +714,29 @@ enum IPAllInOneProbesEngine {
                 return .clean
             }
             var hasRateLimitInThisResp = false
+            var sawFakeIPInThisResp = false
             for ans in answers {
                 let rtype = (ans["type"] as? Int) ?? 0
                 guard rtype == 1, let dataStr = (ans["data"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else {
                     continue
                 }
-                if LANClassifier.isFakeIP(dataStr, isV6: false) { continue }
+                if LANClassifier.isFakeIP(dataStr, isV6: false) || dataStr.hasPrefix("198.19.") {
+                    sawFakeIPInThisResp = true
+                    continue
+                }
                 if dataStr.hasPrefix("127.255.") {
                     sawRateLimited = dataStr
                     hasRateLimitInThisResp = true
                     break
                 }
+                if dataStr == "127.0.0.10" || dataStr == "127.0.0.11" {
+                    return .clean
+                }
                 if dataStr.hasPrefix("127.") {
                     return .listed(dataStr)
                 }
             }
-            if !hasRateLimitInThisResp {
+            if !hasRateLimitInThisResp && !sawFakeIPInThisResp {
                 return .clean
             }
         }
@@ -1077,8 +1088,8 @@ enum IPAllInOneProbesEngine {
                 item.detailNote = "可直看哔哩哔哩港澳台限定番剧"
             } else {
                 item.state = .restricted
-                item.regionCode = "大陆直连"
-                item.detailNote = "默认走大陆直连（仅专门配置港澳台番剧分流时解锁）"
+                item.regionCode = "非港澳台"
+                item.detailNote = "当前出口不可播放港澳台限定番剧 (code=\(code))"
             }
             return item
 
@@ -2033,16 +2044,20 @@ enum IPAllInOneProbesEngine {
                 }
                 let dlMbps = dlBps / 1_000_000.0
                 let ulMbps = ulBps / 1_000_000.0
-                let baseRTT = max(2.0, num("base_rtt") ?? 18.0)
-                let overallRPM = max(20.0, num("responsiveness") ?? 400.0)
-                let dlRPM = max(20.0, num("dl_responsiveness") ?? overallRPM)
-                let ulRPM = max(20.0, num("ul_responsiveness") ?? overallRPM)
-                // RPM = 60000 / Working_RTT_ms
-                let loadedDL = max(baseRTT, 60_000.0 / dlRPM)
-                let loadedUL = max(baseRTT, 60_000.0 / ulRPM)
-                let worstBloat = max(loadedDL - baseRTT, loadedUL - baseRTT)
+                // 严禁在缺失字段时硬填 18ms / 400 RPM 或按 8% 编造抖动值
+                let baseRTT = num("base_rtt") ?? 0
+                let overallRPM = num("responsiveness") ?? 0
+                let dlRPM = num("dl_responsiveness") ?? overallRPM
+                let ulRPM = num("ul_responsiveness") ?? overallRPM
+                let loadedDL = dlRPM > 0 ? max(baseRTT, 60_000.0 / dlRPM) : 0
+                let loadedUL = ulRPM > 0 ? max(baseRTT, 60_000.0 / ulRPM) : 0
+                let hasBloatMetrics = baseRTT > 0 && (loadedDL > 0 || loadedUL > 0)
+                let worstBloat = hasBloatMetrics ? max(loadedDL - baseRTT, loadedUL - baseRTT) : 0
 
                 let (grade, lvl, advice): (String, InsightLevel, String) = {
+                    guard hasBloatMetrics else {
+                        return ("—", .notice, "已完成吞吐量测速，但系统未返回完整 RPM 负载延迟指标，暂不评定缓冲膨胀等级。")
+                    }
                     if worstBloat < 15 || overallRPM >= 1200 {
                         return ("A+", .normal, "极低缓冲膨胀！满载上下行传输时延迟依旧平稳，实时语音会议与竞技游戏互不干扰。")
                     } else if worstBloat < 35 || overallRPM >= 750 {
@@ -2063,7 +2078,7 @@ enum IPAllInOneProbesEngine {
                     phaseText: "测速与缓冲膨胀评估已完成",
                     isCompleted: true,
                     unloadedMedianMs: baseRTT,
-                    unloadedJitterMs: max(0.8, baseRTT * 0.08),
+                    unloadedJitterMs: 0,
                     loadedDownloadMs: loadedDL,
                     loadedUploadMs: loadedUL,
                     downloadMbps: dlMbps,

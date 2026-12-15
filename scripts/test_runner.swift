@@ -1357,6 +1357,15 @@ private func runCoreRegressionSuite() {
         expect(AIGuardService.classifyAIProcessCommand("vim /Applications/Claude.app/Contents/MacOS/Claude") == nil, "vim editing Claude binary path must not be classified as Claude Desktop")
         expect(AIGuardService.classifyAIProcessCommand("/usr/local/bin/grok-1.0.106-ma --chat")?.displayName == "Grok CLI", "Versioned grok-* binary must be classified as Grok CLI")
         expect(AIGuardService.classifyAIProcessCommand("/opt/homebrew/bin/opencode")?.displayName == "OpenCode CLI", "opencode binary must be classified as OpenCode CLI")
+
+        // 29e. Codex 交叉审计回归：空 location {} 必须拒收、分流核验 AI 平台对齐 8 项且 Gemini/Discord 不再用 404/403 端点
+        expect(IPBatchAndGeoEngine.parseIPAPIIsJSON(["ip": "1.1.1.1", "location": [:]], expectedIP: "1.1.1.1") == nil, "ipapi.is payload with empty location {} and no asn/company must be rejected")
+        let aiSplitItems = IPPrivacyAuditService.defaultSplitTargets.filter { $0.category == .aiServices }
+        expect(aiSplitItems.count == 8, "AI split targets must align with 8 mainstream AI platforms (got \(aiSplitItems.count))")
+        let geminiSplit = IPPrivacyAuditService.defaultSplitTargets.first(where: { $0.id == "ai_gemini" })
+        let discordSplit = IPPrivacyAuditService.defaultSplitTargets.first(where: { $0.id == "gl_discord" })
+        expect(geminiSplit?.urlString == "https://gemini.google.com/", "Gemini split target must not use 404 /favicon.ico")
+        expect(discordSplit?.urlString == "https://discord.com/api/v10/gateway", "Discord split target must not use 403 /cdn-cgi/trace")
     }
 
     if failedAssertions == 0 {

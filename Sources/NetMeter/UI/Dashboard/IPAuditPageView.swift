@@ -366,8 +366,9 @@ struct IPAuditPageView: View {
         let ringTint: Color = !hasScanned ? DS.Colors.download : (score >= 85 ? DS.Colors.statusNormal : (score >= 65 ? DS.Colors.statusNotice : DS.Colors.statusAnomaly))
 
         let leakTested = audit.dnsLeakReport.isCompleted || audit.webrtcReport.isCompleted
+        // 仅当 DNS 与 WebRTC 均完成且均为 .normal 时才判「双通道安全」，绝不把双双超时 (.notice) 误标为绿色安全
         let leakClean = audit.dnsLeakReport.isCompleted && audit.webrtcReport.isCompleted
-            && audit.dnsLeakReport.level != .anomaly && audit.webrtcReport.level != .anomaly
+            && audit.dnsLeakReport.level == .normal && audit.webrtcReport.level == .normal
         let leakAnyAnomaly = audit.dnsLeakReport.level == .anomaly || audit.webrtcReport.level == .anomaly
         let natV6Tested = audit.natReport.isCompleted || audit.ipv6Report.isCompleted
 
@@ -426,6 +427,7 @@ struct IPAuditPageView: View {
                                 }
                                 let cleanN = audit.blacklistReport.nodes.filter { !$0.isListed && $0.returnCode == "Clean" }.count
                                 let totN = audit.blacklistReport.nodes.count
+                                guard totN > 0 else { return "未核验" }
                                 return cleanN == totN ? "0/\(totN) 零拉黑" : "\(cleanN)/\(totN) 未拉黑"
                             }(),
                             level: audit.blacklistReport.level,
@@ -436,7 +438,11 @@ struct IPAuditPageView: View {
                             title: "送中/血统",
                             value: !audit.deepIntelReport.isCompleted
                                 ? (audit.isCheckingDeepIntel ? "检测中…" : "待检测")
-                                : (audit.deepIntelReport.isSentToCN ? "已送中预警" : (audit.deepIntelReport.lineageClass == .residentialISP ? "真家宽未送中" : "未送中")),
+                                : (audit.deepIntelReport.isSentToCN
+                                   ? "已送中预警"
+                                   : (audit.deepIntelReport.googleMappedCountry.isEmpty
+                                      ? "待核验"
+                                      : (audit.deepIntelReport.lineageClass == .residentialISP ? "真家宽未送中" : "未送中"))),
                             level: audit.deepIntelReport.googleDriftLevel,
                             isScanning: !audit.deepIntelReport.isCompleted && audit.isCheckingDeepIntel,
                             isUntested: !audit.deepIntelReport.isCompleted
@@ -454,7 +460,7 @@ struct IPAuditPageView: View {
                             title: "协议/端口",
                             value: !audit.protocolStackReport.isCompleted
                                 ? (audit.isCheckingProtocolStack ? "检测中…" : "待检测")
-                                : "\(audit.protocolStackReport.http3QuicSupported ? "H3✓" : "H2") · \(audit.protocolStackReport.portItems.filter(\.isOpen).count)/\(audit.protocolStackReport.portItems.count)口通",
+                                : "\(audit.protocolStackReport.http3QuicSupported ? "H3✓" : "QUIC×") · \(audit.protocolStackReport.portItems.filter(\.isOpen).count)/\(audit.protocolStackReport.portItems.count)口通",
                             level: audit.protocolStackReport.http3QuicSupported ? .normal : .notice,
                             isScanning: !audit.protocolStackReport.isCompleted && audit.isCheckingProtocolStack,
                             isUntested: !audit.protocolStackReport.isCompleted
@@ -472,7 +478,7 @@ struct IPAuditPageView: View {
                             title: "防泄露",
                             value: !leakTested
                                 ? (audit.isCheckingDNSLeak || audit.isCheckingWebRTC ? "检测中…" : "待检测")
-                                : (leakAnyAnomaly ? "发现泄露" : (leakClean ? "双通道安全" : "部分完成")),
+                                : (leakAnyAnomaly ? "发现泄露" : (leakClean ? "双通道安全" : "待复核")),
                             level: leakAnyAnomaly ? .anomaly : (leakClean ? .normal : .notice),
                             isScanning: !leakTested && (audit.isCheckingDNSLeak || audit.isCheckingWebRTC),
                             isUntested: !leakTested
@@ -509,7 +515,7 @@ struct IPAuditPageView: View {
         if full.contains("NAT 4") { return "对称 NAT" }
         if full.contains("Open Internet") { return "公网直通" }
         if full.contains("Blocked") || full.contains("阻断") { return "UDP 阻断" }
-        return "常规 NAT"
+        return "探测受限"
     }
 
     private func heroMiniPill(
@@ -1538,7 +1544,7 @@ struct IPAuditPageView: View {
                                         Spacer(minLength: 4)
                                         Text(verbatim: ck.id == "v6_wan" && v6.publicIPv6.contains(":")
                                              ? maskIfNeeded(v6.publicIPv6)
-                                             : ck.detail)
+                                             : maskIfNeeded(ck.detail))
                                             .font(.system(size: 10, design: .monospaced))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)

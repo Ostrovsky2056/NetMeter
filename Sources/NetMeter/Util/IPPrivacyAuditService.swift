@@ -235,18 +235,28 @@ final class IPPrivacyAuditService: ObservableObject {
         SplitConnectivityItem(id: "gl_google", name: "Google 搜索", category: .globalTech, urlString: "https://www.google.com/generate_204", expectedProxied: true),
         SplitConnectivityItem(id: "gl_youtube", name: "YouTube 视频", category: .globalTech, urlString: "https://www.youtube.com/generate_204", expectedProxied: true),
         SplitConnectivityItem(id: "gl_telegram", name: "Telegram", category: .globalTech, urlString: "https://core.telegram.org/favicon.ico", expectedProxied: true),
-        SplitConnectivityItem(id: "gl_discord", name: "Discord", category: .globalTech, urlString: "https://discord.com/cdn-cgi/trace", expectedProxied: true),
+        SplitConnectivityItem(id: "gl_discord", name: "Discord", category: .globalTech, urlString: "https://discord.com/api/v10/gateway", expectedProxied: true),
 
-        // AI 平台分流核验组（预期走非受限地区纯净代理出口）
+        // AI 平台分流核验组（与 AI 护航主流维度对齐，预期走非受限地区纯净代理出口）
         SplitConnectivityItem(id: "ai_chatgpt", name: "OpenAI / ChatGPT", category: .aiServices, urlString: "https://chatgpt.com/cdn-cgi/trace", expectedProxied: true),
         SplitConnectivityItem(id: "ai_claude", name: "Anthropic Claude", category: .aiServices, urlString: "https://claude.ai/cdn-cgi/trace", expectedProxied: true),
-        SplitConnectivityItem(id: "ai_gemini", name: "Google Gemini", category: .aiServices, urlString: "https://gemini.google.com/favicon.ico", expectedProxied: true),
+        SplitConnectivityItem(id: "ai_gemini", name: "Google Gemini / Agy", category: .aiServices, urlString: "https://gemini.google.com/", expectedProxied: true),
+        SplitConnectivityItem(id: "ai_cursor", name: "Cursor", category: .aiServices, urlString: "https://api2.cursor.sh", expectedProxied: true),
+        SplitConnectivityItem(id: "ai_grok", name: "Grok / xAI", category: .aiServices, urlString: "https://api.x.ai/v1/models", expectedProxied: true),
+        SplitConnectivityItem(id: "ai_deepseek", name: "DeepSeek", category: .aiServices, urlString: "https://api.deepseek.com", expectedProxied: true),
+        SplitConnectivityItem(id: "ai_copilot", name: "GitHub Copilot", category: .aiServices, urlString: "https://api.githubcopilot.com/_ping", expectedProxied: true),
         SplitConnectivityItem(id: "ai_perplexity", name: "Perplexity AI", category: .aiServices, urlString: "https://www.perplexity.ai/cdn-cgi/trace", expectedProxied: true),
     ]
 
-    /// 综合安全与分流健康度总分（0...100；尚未完成任何体检维度时返回 0，杜绝未测先给 100 分满分误导）
+    /// 综合安全与分流健康度总分（0...100；仅当核心安全/出口/分流维度至少完成一项时才评分，避免仅跑测速就给 100 分）
     var overallHealthScore: Int {
-        guard hasAnyCompletedDimension else { return 0 }
+        let hasCoreAudit = aiEvaluation.isEvaluated
+            || dnsLeakReport.isCompleted
+            || webrtcReport.isCompleted
+            || blacklistReport.isCompleted
+            || deepIntelReport.isCompleted
+            || splitItems.contains(where: { $0.latencyMs != nil || $0.statusCode > 0 })
+        guard hasCoreAudit else { return 0 }
         var score = 100
         if dnsLeakReport.isCompleted {
             if dnsLeakReport.level == .anomaly { score -= 24 }
@@ -268,7 +278,9 @@ final class IPPrivacyAuditService: ObservableObject {
             if !deepIntelReport.googleSearchClean { score -= 6 }
         }
         let misroutedCount = splitItems.filter { $0.ruleWarning != nil }.count
+        let unreachableCount = splitItems.filter { $0.actualPath == .unreachable && ($0.statusCode > 0 || $0.exitBadge != "—") }.count
         score -= min(16, misroutedCount * 4)
+        score -= min(16, unreachableCount * 4)
         return max(15, min(100, score))
     }
 
@@ -755,8 +767,9 @@ final class IPPrivacyAuditService: ObservableObject {
         batchAuditGeneration &+= 1
         isRunningBatchAudit = false
         for i in batchItems.indices where !batchItems[i].isCompleted {
+            batchItems[i].isCompleted = true
             batchItems[i].errorMessage = "已取消"
-            batchItems[i].locationText = "未完成"
+            batchItems[i].locationText = "已取消"
             batchItems[i].riskScore = nil
         }
     }
@@ -814,12 +827,22 @@ final class IPPrivacyAuditService: ObservableObject {
             return nil
         }
         let unlocked = streamingItems.filter { $0.state == .unlocked || $0.state == .partial }.count
+        let gptUnlock = streamingItems.first(where: { $0.id == "ul_chatgpt" })?.state
         let gptLoc = aiEvaluation.chatgptExitLoc
-        let gptOK = streamingItems.first(where: { $0.id == "ul_chatgpt" })?.state == .unlocked
-            || (aiEvaluation.isEvaluated && gptLoc != "—" && !gptLoc.isEmpty && !gptLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(gptLoc.prefix(2))))
+        let gptOK: Bool = {
+            if let st = gptUnlock, st != .pending {
+                return st == .unlocked
+            }
+            return aiEvaluation.isEvaluated && gptLoc != "—" && !gptLoc.isEmpty && !gptLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(gptLoc.prefix(2)))
+        }()
+        let claudeUnlock = streamingItems.first(where: { $0.id == "ul_claude" })?.state
         let claudeLoc = aiEvaluation.claudeExitLoc
-        let claudeOK = streamingItems.first(where: { $0.id == "ul_claude" })?.state == .unlocked
-            || (aiEvaluation.isEvaluated && claudeLoc != "—" && !claudeLoc.isEmpty && !claudeLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(claudeLoc.prefix(2))))
+        let claudeOK: Bool = {
+            if let st = claudeUnlock, st != .pending {
+                return st == .unlocked
+            }
+            return aiEvaluation.isEvaluated && claudeLoc != "—" && !claudeLoc.isEmpty && !claudeLoc.contains("不可达") && !["CN", "HK", "MO", "RU"].contains(String(claudeLoc.prefix(2)))
+        }()
 
         let latencies = splitItems.compactMap(\.latencyMs)
         let avgMs: Double? = latencies.isEmpty ? nil : (latencies.reduce(0, +) / Double(latencies.count))
@@ -1108,9 +1131,10 @@ final class IPPrivacyAuditService: ObservableObject {
 
         if let res = await CurlHTTPProbe.fetch(item.urlString, timeout: 13.0, mode: .v4Only, maxBytes: 4096) {
             let code = res.statusCode
-            let isAPIEndpoint = host.lowercased().hasPrefix("api.")
-            // 仅将 200...399（及纯 API 网关的 401/405 鉴权响应）标为可达，绝不将 403/451/429/5xx WAF 封禁误判为可达
-            out.reachable = (200...399).contains(code) || (isAPIEndpoint && (code == 401 || code == 405))
+            let lowerHost = host.lowercased()
+            let isAPIEndpoint = lowerHost.hasPrefix("api.") || lowerHost.hasPrefix("api2.")
+            // 仅将 200...399（及纯 API 网关的 401/404/405 无凭据连通响应）标为可达，绝不将 403/451/429/5xx 误判为可达
+            out.reachable = (200...399).contains(code) || (isAPIEndpoint && (code == 401 || code == 404 || code == 405))
             out.statusCode = code
             out.latencyMs = res.handshakeMs
 
