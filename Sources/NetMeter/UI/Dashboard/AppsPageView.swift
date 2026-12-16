@@ -750,33 +750,33 @@ struct AppsPageView: View {
                                 .font(DS.Typography.secondaryMedium)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Menu {
-                                Button("恢复自动识别") {
-                                    appState.setCategoryOverride(for: app, category: nil)
-                                }
-                                Divider()
-                                ForEach(AppCategory.allCases) { cat in
-                                    Button {
-                                        appState.setCategoryOverride(for: app, category: cat)
-                                    } label: {
-                                        if app.category == cat {
-                                            Label(cat.rawValue, systemImage: "checkmark")
-                                        } else {
-                                            Label(cat.rawValue, systemImage: cat.symbol)
-                                        }
+                            DSAuroraDropdownMenu(
+                                items: [
+                                    DSAuroraMenuItem(id: "__auto__", title: "恢复自动识别", icon: "sparkles") {
+                                        appState.setCategoryOverride(for: app, category: nil)
                                     }
-                                }
-                            } label: {
+                                ] + AppCategory.allCases.enumerated().map { idx, cat in
+                                    DSAuroraMenuItem(
+                                        id: cat.rawValue,
+                                        title: cat.rawValue,
+                                        icon: cat.symbol,
+                                        isSelected: app.category == cat,
+                                        isDividerBefore: idx == 0
+                                    ) {
+                                        appState.setCategoryOverride(for: app, category: cat)
+                                    }
+                                },
+                                width: 184,
+                                alignTrailing: true
+                            ) { isOpen in
                                 HStack(spacing: 4) {
                                     DSCategoryBadge(category: app.category)
-                                    Image(systemName: "chevron.up.chevron.down")
+                                    Image(systemName: "chevron.down")
                                         .font(.system(size: 8.5, weight: .semibold))
                                         .foregroundStyle(.secondary)
+                                        .rotationEffect(.degrees(isOpen ? 180 : 0))
                                 }
                             }
-                            .menuStyle(.borderlessButton)
-                            .buttonStyle(.plain)
-                            .dsPointingHand()
                             .fixedSize()
                         }
                     }

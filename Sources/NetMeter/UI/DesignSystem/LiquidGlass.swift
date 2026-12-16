@@ -1028,3 +1028,180 @@ struct LiquidGlassMicroBadge: View {
             .clipShape(shape)
     }
 }
+
+// MARK: - 9. 统一极光玻璃下拉触发器与轻量操作按钮（全站 Dashboard & 设置页共用）
+
+struct DSAuroraDropdownTrigger: View {
+    let title: String
+    var icon: String? = nil
+    var isOpen: Bool = false
+    var monospaced: Bool = false
+    var minWidth: CGFloat? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: title)
+                .font(monospaced ? .system(size: 11, weight: .medium, design: .monospaced) : .system(size: 11.5, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isOpen ? 180 : 0))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(minWidth: minWidth)
+        .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    isOpen ? DS.Colors.download.opacity(0.45) : DS.Colors.cardBorder(colorScheme).opacity(0.65),
+                    lineWidth: isOpen ? 0.9 : 0.65
+                )
+        )
+    }
+}
+
+struct DSAuroraActionButtonLabel: View {
+    let title: String
+    var icon: String? = nil
+    var tint: Color? = nil
+    var prominent: Bool = false
+    var destructive: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let activeTint: Color = destructive ? DS.Colors.statusAnomaly : (tint ?? DS.Colors.download)
+        HStack(spacing: 5) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            if !title.isEmpty {
+                Text(verbatim: title)
+                    .font(.system(size: 11.5, weight: prominent ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, title.isEmpty ? 7 : 10)
+        .padding(.vertical, 5)
+        .foregroundStyle(prominent ? Color.white : (destructive ? DS.Colors.statusAnomaly : Color.primary))
+        .background(
+            Group {
+                if prominent {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [activeTint, activeTint.opacity(0.82)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                } else if destructive {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(DS.Colors.statusAnomaly.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                } else {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(DS.Colors.subtleFill(colorScheme))
+                }
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(
+                    prominent
+                        ? Color.white.opacity(0.20)
+                        : (destructive ? DS.Colors.statusAnomaly.opacity(0.35) : DS.Colors.cardBorder(colorScheme).opacity(0.65)),
+                    lineWidth: 0.65
+                )
+        )
+    }
+}
+
+/// 全站统一的极光玻璃按钮样式（替代风格割裂的系统原生 `.bordered` / `.borderedProminent`）
+struct DSAuroraButtonStyle: ButtonStyle {
+    var prominent: Bool = false
+    var tint: Color? = nil
+    var destructive: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let activeTint: Color = destructive ? DS.Colors.statusAnomaly : (tint ?? DS.Colors.download)
+        let hPad: CGFloat = controlSize == .mini ? 7 : (controlSize == .small ? 9 : 11)
+        let vPad: CGFloat = controlSize == .mini ? 3 : (controlSize == .small ? 4.5 : 6)
+        let fontSize: CGFloat = controlSize == .mini ? 10.5 : (controlSize == .small ? 11 : 12)
+        let radius: CGFloat = controlSize == .mini ? 6 : 7
+
+        configuration.label
+            .font(.system(size: fontSize, weight: prominent ? .semibold : .medium))
+            .lineLimit(1)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .foregroundStyle(
+                prominent
+                    ? Color.white
+                    : (destructive ? DS.Colors.statusAnomaly : Color.primary.opacity(0.92))
+            )
+            .background(
+                Group {
+                    if prominent {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [activeTint, activeTint.opacity(0.82)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    } else if destructive {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(DS.Colors.statusAnomaly.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                    } else {
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(
+                                configuration.isPressed
+                                    ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.09))
+                                    : DS.Colors.subtleFill(colorScheme)
+                            )
+                    }
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(
+                        prominent
+                            ? Color.white.opacity(0.22)
+                            : (destructive
+                                ? DS.Colors.statusAnomaly.opacity(0.35)
+                                : DS.Colors.cardBorder(colorScheme).opacity(0.72)),
+                        lineWidth: 0.65
+                    )
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? 0.86 : 1.0) : 0.45)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == DSAuroraButtonStyle {
+    static var aurora: DSAuroraButtonStyle { DSAuroraButtonStyle(prominent: false) }
+    static var auroraProminent: DSAuroraButtonStyle { DSAuroraButtonStyle(prominent: true) }
+    static var auroraDestructive: DSAuroraButtonStyle { DSAuroraButtonStyle(prominent: false, destructive: true) }
+    static func auroraTint(_ color: Color, prominent: Bool = false) -> DSAuroraButtonStyle {
+        DSAuroraButtonStyle(prominent: prominent, tint: color)
+    }
+}

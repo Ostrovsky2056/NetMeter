@@ -295,7 +295,7 @@ struct BatchIPAuditCard: View {
                     Button("填入示例") {
                         rawInputText = "1.1.1.1\n8.8.8.8\nopenai.com\nclaude.ai\n208.67.222.222"
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .disabled(audit.isRunningBatchAudit)
                 }
@@ -351,7 +351,7 @@ struct BatchIPAuditCard: View {
                         } label: {
                             Label("复制摘要", systemImage: "doc.on.doc")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
 
                         Button {
@@ -359,7 +359,7 @@ struct BatchIPAuditCard: View {
                         } label: {
                             Label("导出 CSV", systemImage: "tablecells.badge.ellipsis")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                     }
 
@@ -367,7 +367,7 @@ struct BatchIPAuditCard: View {
                         Button("停止") {
                             audit.cancelBatchAudit()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                     } else {
                         Button {
@@ -375,7 +375,7 @@ struct BatchIPAuditCard: View {
                         } label: {
                             Label("开始批量体检", systemImage: "play.fill")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .controlSize(.small)
                         .disabled(parsedTargets.isEmpty)
                     }

@@ -126,20 +126,28 @@ struct EventsPageView: View {
                     .padding(DS.Space.lg)
                     .frame(maxHeight: .infinity, alignment: .top)
                 } else if mergedEvents.isEmpty {
+                    let hasActiveFilter = onlyIdleEvents || !appState.sharedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     DSEmptyStateView(
-                        symbol: "bolt.horizontal.circle",
-                        title: "暂无持续高上传事件",
-                        message: String(
-                            format: "当公网上传速率连续 ≥ %.1f Mbps 且持续满 %d 秒时，将自动记录起止时间、主要应用与访问去向。",
-                            appState.settings.eventThresholdMbps,
-                            appState.settings.eventMinDurationSeconds
-                        ),
-                        actionTitle: "调整记录阈值…",
+                        symbol: hasActiveFilter ? "line.3.horizontal.decrease.circle" : "bolt.horizontal.circle",
+                        title: hasActiveFilter ? "未找到匹配的上传事件" : "暂无持续高上传事件",
+                        message: hasActiveFilter
+                            ? "当前筛选或搜索条件下无匹配记录，可清除筛选查看全部事件。"
+                            : String(
+                                format: "当公网上传速率连续 ≥ %.1f Mbps 且持续满 %d 秒时，将自动记录起止时间、主要应用与访问去向。",
+                                appState.settings.eventThresholdMbps,
+                                appState.settings.eventMinDurationSeconds
+                            ),
+                        actionTitle: hasActiveFilter ? "清除筛选" : "调整记录阈值…",
                         action: {
-                            appState.selectedDashboardSection = .settings
+                            if hasActiveFilter {
+                                onlyIdleEvents = false
+                                appState.sharedSearchText = ""
+                            } else {
+                                appState.selectedDashboardSection = .settings
+                            }
                         }
                     )
-                    .frame(maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: DS.Space.lg) {
@@ -216,12 +224,12 @@ struct EventsPageView: View {
                 .font(DS.Typography.secondary)
                 .fixedSize()
 
-            Button("调整阈值…") {
+            Button {
                 appState.selectedDashboardSection = .settings
+            } label: {
+                DSAuroraActionButtonLabel(title: "调整阈值…", icon: "slider.horizontal.3")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .font(DS.Typography.secondary)
+            .buttonStyle(.plain)
             .fixedSize()
             .dsPointingHand()
 

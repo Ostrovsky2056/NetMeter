@@ -88,7 +88,7 @@ struct ToolboxPageView: View {
             Button("清除筛选") {
                 appState.toolboxSearchText = ""
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aurora)
             .controlSize(.mini)
             .fixedSize()
         }
@@ -207,6 +207,13 @@ struct ToolboxPageView: View {
             .padding(.horizontal, DS.Space.md)
             .frame(height: 40)
         }
+        .mask(
+            HStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 24)
+            }
+        )
     }
 
     private func toastView(_ text: String, isError: Bool) -> some View {
@@ -232,7 +239,7 @@ struct ToolboxPageView: View {
                 Button(item) {
                     onPick(item)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.mini)
                 .dsPointingHand()
                 .fixedSize()
@@ -276,7 +283,7 @@ struct ToolboxPageView: View {
                         Button("停止") {
                             toolbox.stopVisualMTR()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .fixedSize()
                     } else {
                         Button {
@@ -791,9 +798,9 @@ struct ToolboxPageView: View {
 
                     HStack(spacing: 6) {
                         Text("端口模板：").font(.system(size: 11)).foregroundStyle(.secondary)
-                        Button("Web 服务 (80/443/8080/8443)") { portListInput = "80, 443, 8080, 8443" }.buttonStyle(.bordered).controlSize(.mini).dsPointingHand()
-                        Button("开发数据库 (22/3000/3306/5432/6379/27017)") { portListInput = "22, 3000, 3306, 5432, 6379, 27017" }.buttonStyle(.bordered).controlSize(.mini).dsPointingHand()
-                        Button("NAS 与内网服务 (22/80/445/3389/5000/9000)") { portListInput = "22, 80, 445, 3389, 5000, 9000" }.buttonStyle(.bordered).controlSize(.mini).dsPointingHand()
+                        Button("Web 服务 (80/443/8080/8443)") { portListInput = "80, 443, 8080, 8443" }.buttonStyle(.aurora).controlSize(.mini).dsPointingHand()
+                        Button("开发数据库 (22/3000/3306/5432/6379/27017)") { portListInput = "22, 3000, 3306, 5432, 6379, 27017" }.buttonStyle(.aurora).controlSize(.mini).dsPointingHand()
+                        Button("NAS 与内网服务 (22/80/445/3389/5000/9000)") { portListInput = "22, 80, 445, 3389, 5000, 9000" }.buttonStyle(.aurora).controlSize(.mini).dsPointingHand()
                         Spacer()
                         if !toolbox.portScanResolvedSummary.isEmpty {
                             Text(verbatim: maskIPIfNeeded(toolbox.portScanResolvedSummary))
@@ -843,7 +850,7 @@ struct ToolboxPageView: View {
                         Button("应用转发规则") {
                             toolbox.applyPortForwardRulesToPF()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -881,7 +888,7 @@ struct ToolboxPageView: View {
                                 pfTitleInput = ""
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                         Spacer()
@@ -980,7 +987,7 @@ struct ToolboxPageView: View {
                         Button("查询分流路径") {
                             toolbox.lookupRouteDecision(target: routeQueryTarget)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .controlSize(.regular)
                         .fixedSize()
                     }
@@ -1027,7 +1034,7 @@ struct ToolboxPageView: View {
                         Button("刷新路由表") {
                             toolbox.refreshSystemRoutingTable()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1133,7 +1140,7 @@ struct ToolboxPageView: View {
                             Text(toolbox.wifiLocationNotDetermined ? "一键授权显示 Wi‑Fi 名称" : "打开定位服务勾选 NetMeter…")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .tint(DS.Colors.download)
                         .controlSize(.small)
                         .fixedSize()
@@ -1341,14 +1348,14 @@ struct ToolboxPageView: View {
                             wolMACInput = ""
                             wolIPInput = ""
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
 
                         Button("立即唤醒此 MAC") {
                             toolbox.sendWakeOnLAN(macAddress: wolMACInput, hintIP: wolIPInput)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .controlSize(.small)
                         .fixedSize()
                         .disabled(wolMACInput.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -1382,7 +1389,7 @@ struct ToolboxPageView: View {
                                         Label("远程开机 (WoL)", systemImage: "bolt.horizontal.fill")
                                             .font(.system(size: 11, weight: .semibold))
                                     }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.auroraProminent)
                                     .controlSize(.small)
                                     .fixedSize()
 
@@ -1390,7 +1397,7 @@ struct ToolboxPageView: View {
                                         Button("探测端口") {
                                             toolbox.probeLANDeviceCommonPorts(ip: fav.lastIP)
                                         }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.aurora)
                                         .controlSize(.small)
                                         .fixedSize()
                                     }
@@ -1445,7 +1452,7 @@ struct ToolboxPageView: View {
                                     .font(.system(size: 11.5, weight: .medium))
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1502,7 +1509,7 @@ struct ToolboxPageView: View {
                             Button("探测服务") {
                                 toolbox.probeLANDeviceCommonPorts(ip: dev.ipAddress)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.mini)
                             .fixedSize()
 
@@ -1511,7 +1518,7 @@ struct ToolboxPageView: View {
                                     let urlStr = openPorts.contains(5000) ? "http://\(dev.ipAddress):5000" : "http://\(dev.ipAddress)"
                                     if let u = URL(string: urlStr) { NSWorkspace.shared.open(u) }
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.aurora)
                                 .controlSize(.mini)
                                 .fixedSize()
                             }
@@ -1519,7 +1526,7 @@ struct ToolboxPageView: View {
                             Button("收藏 / WoL") {
                                 toolbox.saveOrUpdateLANFavorite(mac: dev.macAddress, ip: dev.ipAddress, customName: vendor.isEmpty ? dev.displayName : vendor)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.mini)
                             .fixedSize()
                         }
@@ -1550,7 +1557,7 @@ struct ToolboxPageView: View {
                                 Text(doctor.isScanningBonjour ? "正在嗅探…" : "扫描 Bonjour 服务")
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1584,14 +1591,14 @@ struct ToolboxPageView: View {
                                         let host = svc.ipAddress.isEmpty ? svc.hostName : svc.ipAddress
                                         if let u = URL(string: "smb://\(host)") { NSWorkspace.shared.open(u) }
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                 } else if svc.serviceType.contains("_http") {
                                     Button("打开网页") {
                                         let host = svc.ipAddress.isEmpty ? svc.hostName : svc.ipAddress
                                         if let u = URL(string: "http://\(host):\(svc.port)") { NSWorkspace.shared.open(u) }
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                 } else if svc.serviceType.contains("_ssh") {
                                     let isCopied = copiedBonjourID == svc.id
@@ -1607,7 +1614,7 @@ struct ToolboxPageView: View {
                                             }
                                         }
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                     .tint(isCopied ? DS.Colors.statusNormal : nil)
                                 }
@@ -1664,7 +1671,7 @@ struct ToolboxPageView: View {
                             Label(fix.buttonTitle, systemImage: "wand.and.stars")
                                 .font(.system(size: 12, weight: .semibold))
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .tint(lvl == .anomaly ? DS.Colors.statusAnomaly : DS.Colors.download)
                         .controlSize(.regular)
                         .fixedSize()
@@ -1718,7 +1725,7 @@ struct ToolboxPageView: View {
                         Button("应用流量排行") {
                             appState.selectedDashboardSection = .apps
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1793,7 +1800,7 @@ struct ToolboxPageView: View {
                                 selectedTool = targetTab
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .tint(step.state == .broken ? DS.Colors.statusAnomaly : DS.Colors.download)
                         .controlSize(.mini)
                         .fixedSize()
@@ -1866,7 +1873,7 @@ struct ToolboxPageView: View {
                             } label: {
                                 Text(verbatim: "/\(pfx)")
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.small)
                         }
 
@@ -1921,7 +1928,7 @@ struct ToolboxPageView: View {
                                 Text("查询 WHOIS")
                             }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                         .controlSize(.regular)
                         .disabled(doctor.isQueryingWHOIS)
                         .fixedSize()
@@ -1986,7 +1993,7 @@ struct ToolboxPageView: View {
                                             NSPasteboard.general.setString(w.rawText, forType: .string)
                                             toolbox.showToast("已复制原始 WHOIS 报文")
                                         }
-                                        .buttonStyle(.bordered)
+                                        .buttonStyle(.aurora)
                                         .controlSize(.small)
                                         .dsPointingHand()
                                         .fixedSize()

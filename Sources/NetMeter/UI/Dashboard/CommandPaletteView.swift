@@ -282,7 +282,7 @@ struct CommandPaletteView: View {
                     dismiss()
                 }
                 .font(DS.Typography.monoCaption)
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
             }
             .padding(DS.Space.md)

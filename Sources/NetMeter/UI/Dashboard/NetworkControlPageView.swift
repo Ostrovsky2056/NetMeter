@@ -154,60 +154,50 @@ struct NetworkControlPageView: View {
                 }
                 .padding(.vertical, 2)
             }
+            .mask(
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 22)
+                }
+            )
 
             Spacer(minLength: 6)
 
-            // 当前操作网卡服务切换器
-            Menu {
-                ForEach(control.services) { svc in
-                    Button {
+            // 当前操作网卡服务切换器（统一 DSAuroraDropdownMenu）
+            DSAuroraDropdownMenu(
+                items: control.services.map { svc in
+                    let status = svc.ipv4Address.isEmpty ? "未连接" : maskIPIfNeeded(svc.ipv4Address)
+                    return DSAuroraMenuItem(
+                        id: svc.serviceName,
+                        title: svc.serviceName,
+                        subtitle: "\(svc.bsdDevice) · \(status)",
+                        isSelected: svc.serviceName == control.selectedServiceName
+                    ) {
                         control.selectService(svc.serviceName)
-                    } label: {
-                        let status = svc.ipv4Address.isEmpty ? "未连接" : maskIPIfNeeded(svc.ipv4Address)
-                        let title = "\(svc.serviceName) (\(svc.bsdDevice) · \(status))"
-                        if svc.serviceName == control.selectedServiceName {
-                            Label(title, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: title)
-                        }
                     }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isWiFiService ? "wifi" : "cable.connector.horizontal")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(DS.Colors.download)
-                    Text(verbatim: svcLabel)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
+                },
+                width: 248,
+                alignTrailing: true
+            ) { isOpen in
+                DSAuroraDropdownTrigger(
+                    title: svcLabel,
+                    icon: isWiFiService ? "wifi" : "cable.connector.horizontal",
+                    isOpen: isOpen
+                )
             }
-            .menuStyle(.borderlessButton)
-            .buttonStyle(.plain)
-            .dsPointingHand()
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                    .strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
-            )
             .fixedSize()
 
             Button {
                 control.refreshAllAsync()
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .frame(width: 26, height: 26)
-                    .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
+                    .background(DS.Colors.subtleFill(colorScheme), in: Circle())
                     .overlay(
-                        RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                            .strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
+                        Circle().strokeBorder(DS.Colors.cardBorder(colorScheme).opacity(0.65), lineWidth: 0.65)
                     )
             }
             .buttonStyle(.plain)
@@ -320,7 +310,7 @@ struct NetworkControlPageView: View {
                         Label("刷新缓存", systemImage: "sparkles")
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .dsTooltip("清理本机 dscacheutil 与 mDNS 解析缓存", id: "dns_flush_light")
@@ -409,7 +399,7 @@ struct NetworkControlPageView: View {
                             Button(isSelected ? "重新应用" : "切换") {
                                 control.applyDNSPreset(preset)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.small)
                             .font(.system(size: 11, weight: .medium))
                             .fixedSize()
@@ -452,14 +442,14 @@ struct NetworkControlPageView: View {
                             customDNSServers = ""
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
 
                     Button("深度重置系统 DNS") {
                         control.flushDNSCache(deepSystemFlush: true)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .dsTooltip("通过管理员权限重启 mDNSResponder 守护进程，彻底解决顽固解析残留", id: "dns_deep_flush")
@@ -537,7 +527,7 @@ struct NetworkControlPageView: View {
                         Label("复制终端代理命令", systemImage: "apple.terminal")
                             .font(.system(size: 11.5, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .dsPointingHand()
                     .fixedSize()
@@ -600,7 +590,7 @@ struct NetworkControlPageView: View {
                         } label: {
                             Text(verbatim: ":\(quickPort)")
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.mini)
                         .dsPointingHand()
                         .fixedSize()
@@ -614,7 +604,7 @@ struct NetworkControlPageView: View {
                         }
                         control.setUnifiedSystemProxy(enabled: true, host: proxyHostDraft, port: port)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .controlSize(.small)
                     .dsPointingHand()
                     .fixedSize()
@@ -678,7 +668,7 @@ struct NetworkControlPageView: View {
                                 Button(snap.autoProxyEnabled ? "关闭 PAC" : "启用 PAC") {
                                     control.setPACAutoProxy(enabled: !snap.autoProxyEnabled, url: pacURLDraft)
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.aurora)
                                 .controlSize(.small)
                                 .dsPointingHand()
                                 .fixedSize()
@@ -686,7 +676,7 @@ struct NetworkControlPageView: View {
                                 Button(showBypassEditor ? "收起忽略列表" : "编辑忽略域名 (\(snap.bypassDomains.count))") {
                                     showBypassEditor.toggle()
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.aurora)
                                 .controlSize(.small)
                                 .dsPointingHand()
                                 .fixedSize()
@@ -704,7 +694,7 @@ struct NetworkControlPageView: View {
                                         Button("保存忽略列表") {
                                             control.updateBypassDomains(bypassDomainsDraft)
                                         }
-                                        .buttonStyle(.borderedProminent)
+                                        .buttonStyle(.auroraProminent)
                                         .controlSize(.small)
                                         .dsPointingHand()
                                         .fixedSize()
@@ -758,7 +748,7 @@ struct NetworkControlPageView: View {
                         Label("VPN / 代理强退断网急救", systemImage: "cross.case.fill")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .tint(DS.Colors.upload)
                     .controlSize(.small)
                     .disabled(control.isBusy)
@@ -811,7 +801,7 @@ struct NetworkControlPageView: View {
                                 control.setWiFiPower(true)
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                         .confirmationDialog(
@@ -830,20 +820,22 @@ struct NetworkControlPageView: View {
                         Button("DHCP 重新续租") {
                             control.renewDHCPLease()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
 
-                        Menu {
-                            Button("标准以太网 / Wi‑Fi (1500)") { control.setInterfaceMTU(1500) }
-                            Button("PPPoE 光猫拨号优化 (1492)") { control.setInterfaceMTU(1492) }
-                            Button("WireGuard / VPN 隧道防分片 (1420)") { control.setInterfaceMTU(1420) }
-                            Button("高兼容保守排障 (1400)") { control.setInterfaceMTU(1400) }
-                        } label: {
-                            Text("MTU: \(curMTU)")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        DSAuroraDropdownMenu(
+                            items: [
+                                DSAuroraMenuItem(id: "mtu_1500", title: "标准以太网 / Wi‑Fi (1500)", isSelected: curMTU == 1500) { control.setInterfaceMTU(1500) },
+                                DSAuroraMenuItem(id: "mtu_1492", title: "PPPoE 光猫拨号优化 (1492)", isSelected: curMTU == 1492) { control.setInterfaceMTU(1492) },
+                                DSAuroraMenuItem(id: "mtu_1420", title: "WireGuard / VPN 隧道防分片 (1420)", isSelected: curMTU == 1420) { control.setInterfaceMTU(1420) },
+                                DSAuroraMenuItem(id: "mtu_1400", title: "高兼容保守排障 (1400)", isSelected: curMTU == 1400) { control.setInterfaceMTU(1400) }
+                            ],
+                            width: 248,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: "MTU: \(curMTU)", isOpen: isOpen, monospaced: true)
                         }
-                        .controlSize(.small)
                         .fixedSize()
                     }
 
@@ -860,23 +852,21 @@ struct NetworkControlPageView: View {
                         }
                         Spacer(minLength: 8)
 
-                        Menu {
-                            ForEach(control.networkLocations, id: \.self) { loc in
-                                Button {
+                        DSAuroraDropdownMenu(
+                            items: control.networkLocations.map { loc in
+                                DSAuroraMenuItem(
+                                    id: loc,
+                                    title: loc,
+                                    isSelected: loc == control.currentSystemLocation
+                                ) {
                                     control.switchSystemNetworkLocation(loc)
-                                } label: {
-                                    if loc == control.currentSystemLocation {
-                                        Label(loc, systemImage: "checkmark")
-                                    } else {
-                                        Text(verbatim: loc)
-                                    }
                                 }
-                            }
-                        } label: {
-                            Text(verbatim: "位置：\(control.currentSystemLocation)")
-                                .font(.system(size: 11.5, weight: .medium))
+                            },
+                            width: 196,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: "位置：\(control.currentSystemLocation)", isOpen: isOpen)
                         }
-                        .controlSize(.small)
                         .fixedSize()
 
                         TextField("新位置名称", text: $newLocationName)
@@ -888,7 +878,7 @@ struct NetworkControlPageView: View {
                             control.createSystemNetworkLocation(newLocationName)
                             newLocationName = ""
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -935,7 +925,7 @@ struct NetworkControlPageView: View {
                                     Button("设为首选") {
                                         control.promoteServiceToTopPriority(item.serviceName)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                     .fixedSize()
                                 }
@@ -1004,7 +994,7 @@ struct NetworkControlPageView: View {
                         Button(appState.toolbox.wifiLocationNotDetermined ? "授权定位权限" : "打开定位设置…") {
                             appState.toolbox.requestWiFiSSIDAuthorization(autoPromptOnly: false)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1132,7 +1122,7 @@ struct NetworkControlPageView: View {
                 Button("填入当前 (\(maskedCurSSID))") {
                     ruleSSIDInput = curSSID
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.mini)
                 .fixedSize()
             }
@@ -1141,27 +1131,46 @@ struct NetworkControlPageView: View {
 
     @ViewBuilder
     private func ssidActionPickersAndButton(onAdd: @escaping () -> Void) -> some View {
-        Picker("DNS", selection: $ruleDNSPresetId) {
-            Text("不修改 DNS").tag("__KEEP__")
-            ForEach(control.allDNSPresets) { p in
-                Text(p.name).tag(p.id)
-            }
-        }
-        .controlSize(.small)
-        .frame(width: 165)
+        let currentDNSName = ruleDNSPresetId == "__KEEP__"
+            ? "不修改 DNS"
+            : (control.allDNSPresets.first(where: { $0.id == ruleDNSPresetId })?.name ?? "不修改 DNS")
 
-        Picker("代理", selection: $ruleProxyAction) {
-            ForEach(SSIDProxyRuleAction.allCases) { act in
-                Text(act.rawValue).tag(act)
-            }
+        DSAuroraDropdownMenu(
+            items: [
+                DSAuroraMenuItem(id: "__KEEP__", title: "不修改 DNS", isSelected: ruleDNSPresetId == "__KEEP__") {
+                    ruleDNSPresetId = "__KEEP__"
+                }
+            ] + control.allDNSPresets.map { p in
+                DSAuroraMenuItem(id: p.id, title: p.name, isSelected: ruleDNSPresetId == p.id) {
+                    ruleDNSPresetId = p.id
+                }
+            },
+            width: 196,
+            alignTrailing: true
+        ) { isOpen in
+            DSAuroraDropdownTrigger(title: currentDNSName, isOpen: isOpen, minWidth: 148)
         }
-        .controlSize(.small)
-        .frame(width: 165)
+        .fixedSize()
 
-        Button("添加规则", action: onAdd)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize()
+        DSAuroraDropdownMenu(
+            items: SSIDProxyRuleAction.allCases.map { act in
+                DSAuroraMenuItem(id: act.rawValue, title: act.rawValue, isSelected: ruleProxyAction == act) {
+                    ruleProxyAction = act
+                }
+            },
+            width: 196,
+            alignTrailing: true
+        ) { isOpen in
+            DSAuroraDropdownTrigger(title: ruleProxyAction.rawValue, isOpen: isOpen, minWidth: 148)
+        }
+        .fixedSize()
+
+        Button(action: onAdd) {
+            DSAuroraActionButtonLabel(title: "添加规则", icon: "plus", prominent: true)
+        }
+        .buttonStyle(.plain)
+        .dsPointingHand()
+        .fixedSize()
     }
 
     // MARK: - 5. 内置多方案 /etc/hosts 可视化管理器
@@ -1191,7 +1200,7 @@ struct NetworkControlPageView: View {
                     Button(showUnmanagedHostsPreview ? "隐藏原系统记录" : "查看原系统 Hosts") {
                         showUnmanagedHostsPreview.toggle()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
 
@@ -1289,7 +1298,7 @@ struct NetworkControlPageView: View {
                                 Image(systemName: "plus")
                                     .font(.system(size: 11, weight: .bold))
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.small)
                             .fixedSize()
                             .accessibilityLabel("新建 Hosts 方案")
@@ -1403,7 +1412,7 @@ struct NetworkControlPageView: View {
                         Button("防火墙与私有地址设置…") {
                             NSWorkspace.shared.open(fwURL)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -1414,7 +1423,7 @@ struct NetworkControlPageView: View {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 11))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .accessibilityLabel("刷新系统共享与防火墙状态")
@@ -1446,7 +1455,7 @@ struct NetworkControlPageView: View {
                                     Button("系统设置") {
                                         NSWorkspace.shared.open(url)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                     .fixedSize()
                                 }

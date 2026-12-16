@@ -113,6 +113,9 @@ struct IPAuditPageView: View {
                             bufferbloatSpeedCard
                                 .id("bufferbloat_card_anchor")
                         }
+
+                        // 拓展阅读 · 各项体检指标通俗解读与排查指南（随顶部筛选标签自动联动）
+                        IPAuditKnowledgeGuideView(activeFilter: selectedFilter)
                     }
                     .padding(DS.Space.md)
                 }
@@ -577,7 +580,7 @@ struct IPAuditPageView: View {
                             Text("重测纯净度")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -912,7 +915,7 @@ struct IPAuditPageView: View {
                             Text("检测流媒体解锁")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1013,7 +1016,7 @@ struct IPAuditPageView: View {
                             Text("刷新多源对照")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1097,7 +1100,7 @@ struct IPAuditPageView: View {
                             Text("刷新连通与分流")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1217,7 +1220,7 @@ struct IPAuditPageView: View {
                             Text("检测 DNS 泄露")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1238,7 +1241,7 @@ struct IPAuditPageView: View {
                             Button("前往配置纯净 DNS…") {
                                 appState.selectedDashboardSection = .networkControl
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.auroraProminent)
                             .controlSize(.small)
                             .fixedSize()
                         }
@@ -1307,7 +1310,7 @@ struct IPAuditPageView: View {
                             Text("检测 WebRTC 泄露")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1425,7 +1428,7 @@ struct IPAuditPageView: View {
                             Text("检测 NAT 与 IPv6")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -1584,7 +1587,7 @@ struct IPAuditPageView: View {
                             Text("网络吞吐与 Bufferbloat 缓冲膨胀评级 (A+ ~ F)")
                                 .font(DS.Typography.sectionTitle)
                             DSInfoHint(
-                                text: "缓冲膨胀指下载/上传占满带宽时路由器缓存队列过长导致延迟暴涨（例如平时 20ms，满载变 300ms）。开启路由器 SQM/スマート队列可根治。",
+                                text: "缓冲膨胀指下载/上传占满带宽时路由器缓存队列过长导致延迟暴涨（例如平时 20ms，满载变 300ms）。开启路由器 SQM/智能队列可根治。",
                                 id: "ipaudit_hint_bloat"
                             )
                         }
@@ -1617,7 +1620,7 @@ struct IPAuditPageView: View {
                             Text(bb.isRunning ? "测速中…" : (bb.isCompleted ? "重新测速" : "开始缓冲膨胀测速"))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .controlSize(.small)
                     .dsPointingHand(!bb.isRunning)
                     .disabled(bb.isRunning)

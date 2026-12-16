@@ -53,7 +53,7 @@ struct CustomTargetIntelligenceCard: View {
                             targetInput = preset
                             audit.queryCustomTargetIP(preset)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
                     }
@@ -67,7 +67,7 @@ struct CustomTargetIntelligenceCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .controlSize(.regular)
                     .disabled(rep.isQuerying || targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .fixedSize()
@@ -187,7 +187,7 @@ struct NodeComparisonBannerCard: View {
                     Button("取消钉住对比") {
                         onClear()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -320,7 +320,7 @@ struct ProtocolAndPortStackCard: View {
                             Text("重测协议与端口")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                 }

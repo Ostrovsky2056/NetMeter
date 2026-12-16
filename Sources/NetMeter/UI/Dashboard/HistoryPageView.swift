@@ -308,59 +308,74 @@ struct HistoryPageView: View {
         let idleUpPct = sum.wanUp > 0 ? min(100, Int(round(Double(sum.idleWanUp) / Double(sum.wanUp) * 100))) : 0
         let idleDownPct = sum.wanDown > 0 ? min(100, Int(round(Double(sum.idleWanDown) / Double(sum.wanDown) * 100))) : 0
 
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DS.Space.sm), count: 4), spacing: DS.Space.sm) {
-            symmetricSummaryCard(
-                title: "区间公网流量",
-                upBytes: sum.wanUp,
-                downBytes: sum.wanDown,
-                upTint: DS.Colors.upload,
-                downTint: DS.Colors.download,
-                footer: "\(granularity == .daily ? "活跃日均" : "活跃月均") ↑\(Fmt.bytes(avgWanUp)) · ↓\(Fmt.bytes(avgWanDown))"
-            )
-
-            symmetricSummaryCard(
-                title: "区间空闲时段",
-                upBytes: sum.idleWanUp,
-                downBytes: sum.idleWanDown,
-                upTint: DS.Colors.statusNotice,
-                downTint: DS.Colors.download,
-                footer: (sum.idleWanUp > 0 || sum.idleWanDown > 0)
-                    ? "占公网比例 ↑\(idleUpPct)% · ↓\(idleDownPct)%"
-                    : "区间空闲时段无显著公网传输"
-            )
-
-            symmetricSummaryCard(
-                title: "区间局域网传输",
-                upBytes: sum.lanUp,
-                downBytes: sum.lanDown,
-                upTint: DS.Colors.lan,
-                downTint: DS.Colors.lan.opacity(0.85),
-                footer: "免计宽带 · 未归类 ↑\(Fmt.bytes(sum.unclassifiedUp)) / ↓\(Fmt.bytes(sum.unclassifiedDown))"
-            )
-
-            if let peak = peakRow, hasAnyTraffic(peak.bucket) {
-                symmetricSummaryCard(
-                    title: granularity == .daily ? "最高单日 (\(peak.key))" : "最高单月 (\(peak.key))",
-                    upBytes: peak.bucket.wanUp,
-                    downBytes: peak.bucket.wanDown,
+        return DSCard(padding: 0) {
+            HStack(spacing: 0) {
+                symmetricSummaryCell(
+                    title: "区间公网流量",
+                    upBytes: sum.wanUp,
+                    downBytes: sum.wanDown,
                     upTint: DS.Colors.upload,
                     downTint: DS.Colors.download,
-                    footer: "区间接口总计 ↑\(Fmt.bytes(sum.totalUp)) · ↓\(Fmt.bytes(sum.totalDown))"
+                    footer: "\(granularity == .daily ? "活跃日均" : "活跃月均") ↑\(Fmt.bytes(avgWanUp)) · ↓\(Fmt.bytes(avgWanDown))"
                 )
-            } else {
-                symmetricSummaryCard(
-                    title: "最高峰值记录",
-                    upBytes: 0,
-                    downBytes: 0,
-                    upTint: .secondary,
-                    downTint: .secondary,
-                    footer: "所选区间暂无流量记录"
+
+                historyVerticalHairline
+
+                symmetricSummaryCell(
+                    title: "区间空闲时段",
+                    upBytes: sum.idleWanUp,
+                    downBytes: sum.idleWanDown,
+                    upTint: DS.Colors.statusNotice,
+                    downTint: DS.Colors.download,
+                    footer: (sum.idleWanUp > 0 || sum.idleWanDown > 0)
+                        ? "占公网比例 ↑\(idleUpPct)% · ↓\(idleDownPct)%"
+                        : "区间空闲时段无显著公网传输"
                 )
+
+                historyVerticalHairline
+
+                symmetricSummaryCell(
+                    title: "区间局域网传输",
+                    upBytes: sum.lanUp,
+                    downBytes: sum.lanDown,
+                    upTint: DS.Colors.lan,
+                    downTint: DS.Colors.lan.opacity(0.85),
+                    footer: "免计宽带 · 未归类 ↑\(Fmt.bytes(sum.unclassifiedUp)) / ↓\(Fmt.bytes(sum.unclassifiedDown))"
+                )
+
+                historyVerticalHairline
+
+                if let peak = peakRow, hasAnyTraffic(peak.bucket) {
+                    symmetricSummaryCell(
+                        title: granularity == .daily ? "最高单日 (\(peak.key))" : "最高单月 (\(peak.key))",
+                        upBytes: peak.bucket.wanUp,
+                        downBytes: peak.bucket.wanDown,
+                        upTint: DS.Colors.upload,
+                        downTint: DS.Colors.download,
+                        footer: "区间接口总计 ↑\(Fmt.bytes(sum.totalUp)) · ↓\(Fmt.bytes(sum.totalDown))"
+                    )
+                } else {
+                    symmetricSummaryCell(
+                        title: "最高峰值记录",
+                        upBytes: 0,
+                        downBytes: 0,
+                        upTint: .secondary,
+                        downTint: .secondary,
+                        footer: "所选区间暂无流量记录"
+                    )
+                }
             }
         }
     }
 
-    private func symmetricSummaryCard(
+    private var historyVerticalHairline: some View {
+        Rectangle()
+            .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+            .frame(width: 1)
+            .padding(.vertical, 12)
+    }
+
+    private func symmetricSummaryCell(
         title: String,
         upBytes: UInt64,
         downBytes: UInt64,
@@ -369,42 +384,43 @@ struct HistoryPageView: View {
         footer: String
     ) -> some View {
         let numSize: CGFloat = appState.dashboardWindowWidth < 1100 ? 16.5 : 18
-        return DSCard(padding: DS.Space.md, hoverable: true) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: title)
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
 
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("↑ 上传").font(.system(size: 9.5, weight: .medium)).foregroundStyle(.tertiary)
-                        DSMetricBytesText(bytes: upBytes, size: numSize, color: upTint)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Divider().frame(height: 26).opacity(0.45)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("↓ 下载").font(.system(size: 9.5, weight: .medium)).foregroundStyle(.tertiary)
-                        DSMetricBytesText(bytes: downBytes, size: numSize, color: downTint)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("↑ 上传").font(.system(size: 9.5, weight: .medium)).foregroundStyle(.tertiary)
+                    DSMetricBytesText(bytes: upBytes, size: numSize, color: upTint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(verbatim: footer)
-                    .font(DS.Typography.secondary)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.84)
+                Divider().frame(height: 24).opacity(0.35)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("↓ 下载").font(.system(size: 9.5, weight: .medium)).foregroundStyle(.tertiary)
+                    DSMetricBytesText(bytes: downBytes, size: numSize, color: downTint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(verbatim: footer)
+                .font(DS.Typography.secondary)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func chartPair(for b: TrafficBucket) -> (up: UInt64, down: UInt64) {
@@ -787,11 +803,13 @@ struct HistoryPageView: View {
                 Divider()
 
                 if displayRows.isEmpty {
-                    Text("所选周期暂无历史流量记录")
-                        .font(DS.Typography.secondary)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+                    DSEmptyStateView(
+                        symbol: "calendar.badge.clock",
+                        title: "所选周期暂无历史流量记录",
+                        message: "保持 NetMeter 运行后，将按天自动累计公网、局域网与空闲时段流量。"
+                    )
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
                 } else {
                     ForEach(Array(displayRows.enumerated()), id: \.element.id) { idx, r in
                         if idx > 0 {

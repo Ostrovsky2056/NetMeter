@@ -169,8 +169,15 @@ struct SettingsPageView: View {
                 }
             }
             .padding(.horizontal, DS.Space.md)
-            .padding(.vertical, DS.Space.xs + 2)
         }
+        .frame(height: 40)
+        .mask(
+            HStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 24)
+            }
+        )
     }
 
     // MARK: - 0. 菜单栏与弹窗定制
@@ -195,13 +202,21 @@ struct SettingsPageView: View {
                 Divider()
 
                 settingRow(label: "菜单栏显示样式") {
-                    Picker("", selection: $appState.settings.menuBarMode) {
-                        ForEach(MenuBarDisplayMode.allCases) { m in
-                            Text(m.title).tag(m)
-                        }
+                    DSAuroraDropdownMenu(
+                        items: MenuBarDisplayMode.allCases.map { m in
+                            DSAuroraMenuItem(
+                                id: m.rawValue,
+                                title: m.title,
+                                isSelected: appState.settings.menuBarMode == m
+                            ) {
+                                appState.settings.menuBarMode = m
+                            }
+                        },
+                        width: 268,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: appState.settings.menuBarMode.title, isOpen: isOpen, minWidth: 240)
                     }
-                    .labelsHidden()
-                    .frame(width: 260)
                 }
 
                 settingRow(label: "速率单位") {
@@ -334,19 +349,29 @@ struct SettingsPageView: View {
                     }
                     Spacer()
                     Toggle("", isOn: $appState.settings.showInDock)
+                        .labelsHidden()
                         .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
 
-                Divider()
+                Divider().opacity(0.45)
 
                 settingRow(label: "菜单栏速率统计范围") {
-                    Picker("", selection: $appState.settings.rateScope) {
-                        ForEach(RateScopeMode.allCases) { s in
-                            Text(s.title).tag(s)
-                        }
+                    DSAuroraDropdownMenu(
+                        items: RateScopeMode.allCases.map { s in
+                            DSAuroraMenuItem(
+                                id: s.rawValue,
+                                title: s.title,
+                                isSelected: appState.settings.rateScope == s
+                            ) {
+                                appState.settings.rateScope = s
+                            }
+                        },
+                        width: 248,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: appState.settings.rateScope.title, isOpen: isOpen, minWidth: 220)
                     }
-                    .labelsHidden()
-                    .frame(width: 240)
                 }
 
                 settingRow(label: "网速刷新间隔") {
@@ -360,13 +385,21 @@ struct SettingsPageView: View {
                 }
 
                 settingRow(label: "应用与连接采样频率") {
-                    Picker("", selection: $appState.settings.flowRefreshMode) {
-                        ForEach(FlowRefreshMode.allCases) { f in
-                            Text(f.title).tag(f)
-                        }
+                    DSAuroraDropdownMenu(
+                        items: FlowRefreshMode.allCases.map { f in
+                            DSAuroraMenuItem(
+                                id: f.rawValue,
+                                title: f.title,
+                                isSelected: appState.settings.flowRefreshMode == f
+                            ) {
+                                appState.settings.flowRefreshMode = f
+                            }
+                        },
+                        width: 248,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: appState.settings.flowRefreshMode.title, isOpen: isOpen, minWidth: 220)
                     }
-                    .labelsHidden()
-                    .frame(width: 240)
                 }
 
                 Text(appState.settings.flowRefreshMode.summaryDescription)
@@ -375,13 +408,15 @@ struct SettingsPageView: View {
 
                 HStack {
                     Text("自动解析远端 IP 的对应域名")
-                        .font(DS.Typography.body)
+                        .font(DS.Typography.bodyMedium)
                     Spacer()
                     Toggle("", isOn: $appState.settings.reverseDNSEnabled)
+                        .labelsHidden()
                         .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
 
-                Divider()
+                Divider().opacity(0.45)
 
                 // A10 全局热键设置
                 HStack {
@@ -399,24 +434,31 @@ struct SettingsPageView: View {
                     }
                     Spacer()
                     if appState.settings.globalHotKeyEnabled {
-                        Menu {
-                            ForEach(GlobalHotKeyManager.presets) { p in
-                                Button(p.label) {
+                        let currentHK = GlobalHotKeyManager.displayString(
+                            keyCode: appState.settings.globalHotKeyCode,
+                            modifiers: appState.settings.globalHotKeyModifiers
+                        )
+                        DSAuroraDropdownMenu(
+                            items: GlobalHotKeyManager.presets.map { p in
+                                DSAuroraMenuItem(
+                                    id: p.id,
+                                    title: p.label,
+                                    isSelected: appState.settings.globalHotKeyCode == p.keyCode && appState.settings.globalHotKeyModifiers == p.modifiers
+                                ) {
                                     appState.settings.globalHotKeyCode = p.keyCode
                                     appState.settings.globalHotKeyModifiers = p.modifiers
                                 }
-                            }
-                        } label: {
-                            Text(verbatim: GlobalHotKeyManager.displayString(
-                                keyCode: appState.settings.globalHotKeyCode,
-                                modifiers: appState.settings.globalHotKeyModifiers
-                            ))
-                            .font(DS.Typography.monoSmall)
+                            },
+                            width: 160,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: currentHK, isOpen: isOpen, monospaced: true, minWidth: 120)
                         }
-                        .frame(width: 128)
                     }
                     Toggle("", isOn: $appState.settings.globalHotKeyEnabled)
+                        .labelsHidden()
                         .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
             }
         }
@@ -436,53 +478,85 @@ struct SettingsPageView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Picker("速率", selection: $appState.settings.eventThresholdMbps) {
-                        Text("≥ 0.5 Mbps").tag(0.5)
-                        Text("≥ 1.0 Mbps（默认）").tag(1.0)
-                        Text("≥ 2.0 Mbps").tag(2.0)
-                        Text("≥ 5.0 Mbps").tag(5.0)
-                        Text("≥ 10.0 Mbps").tag(10.0)
+                    let mbpsOptions: [(Double, String)] = [
+                        (0.5, "≥ 0.5 Mbps"),
+                        (1.0, "≥ 1.0 Mbps（默认）"),
+                        (2.0, "≥ 2.0 Mbps"),
+                        (5.0, "≥ 5.0 Mbps"),
+                        (10.0, "≥ 10.0 Mbps")
+                    ]
+                    let currentMbpsLabel = mbpsOptions.first(where: { abs($0.0 - appState.settings.eventThresholdMbps) < 0.01 })?.1 ?? String(format: "≥ %.1f Mbps", appState.settings.eventThresholdMbps)
+                    DSAuroraDropdownMenu(
+                        items: mbpsOptions.map { (val, title) in
+                            DSAuroraMenuItem(id: "mbps_\(val)", title: title, isSelected: abs(appState.settings.eventThresholdMbps - val) < 0.01) {
+                                appState.settings.eventThresholdMbps = val
+                            }
+                        },
+                        width: 168,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: currentMbpsLabel, isOpen: isOpen, minWidth: 142)
                     }
-                    .labelsHidden()
-                    .frame(width: 148)
 
-                    Picker("时长", selection: $appState.settings.eventMinDurationSeconds) {
-                        Text("持续 ≥ 10 秒").tag(10)
-                        Text("持续 ≥ 30 秒").tag(30)
-                        Text("持续 ≥ 60 秒（默认）").tag(60)
-                        Text("持续 ≥ 120 秒").tag(120)
+                    let durOptions: [(Int, String)] = [
+                        (10, "持续 ≥ 10 秒"),
+                        (30, "持续 ≥ 30 秒"),
+                        (60, "持续 ≥ 60 秒（默认）"),
+                        (120, "持续 ≥ 120 秒")
+                    ]
+                    let currentDurLabel = durOptions.first(where: { $0.0 == appState.settings.eventMinDurationSeconds })?.1 ?? "持续 ≥ \(appState.settings.eventMinDurationSeconds) 秒"
+                    DSAuroraDropdownMenu(
+                        items: durOptions.map { (val, title) in
+                            DSAuroraMenuItem(id: "dur_\(val)", title: title, isSelected: appState.settings.eventMinDurationSeconds == val) {
+                                appState.settings.eventMinDurationSeconds = val
+                            }
+                        },
+                        width: 176,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: currentDurLabel, isOpen: isOpen, minWidth: 152)
                     }
-                    .labelsHidden()
-                    .frame(width: 158)
                 }
 
-                Divider()
+                Divider().opacity(0.45)
 
                 settingRow(label: "电脑空闲状态判定时长") {
-                    Picker("", selection: $appState.settings.idleThresholdSeconds) {
-                        Text("无操作满 5 秒（测试）").tag(5)
-                        Text("无操作满 1 分钟").tag(60)
-                        Text("无操作满 5 分钟（默认）").tag(300)
-                        Text("无操作满 10 分钟").tag(600)
-                        Text("无操作满 15 分钟").tag(900)
+                    let idleOptions: [(Int, String)] = [
+                        (5, "无操作满 5 秒（测试）"),
+                        (60, "无操作满 1 分钟"),
+                        (300, "无操作满 5 分钟（默认）"),
+                        (600, "无操作满 10 分钟"),
+                        (900, "无操作满 15 分钟")
+                    ]
+                    let currentIdleLabel = idleOptions.first(where: { $0.0 == appState.settings.idleThresholdSeconds })?.1 ?? "无操作满 \(appState.settings.idleThresholdSeconds) 秒"
+                    DSAuroraDropdownMenu(
+                        items: idleOptions.map { (val, title) in
+                            DSAuroraMenuItem(id: "idle_\(val)", title: title, isSelected: appState.settings.idleThresholdSeconds == val) {
+                                appState.settings.idleThresholdSeconds = val
+                            }
+                        },
+                        width: 224,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(title: currentIdleLabel, isOpen: isOpen, minWidth: 204)
                     }
-                    .labelsHidden()
-                    .frame(width: 220)
                 }
 
-                Divider()
+                Divider().opacity(0.45)
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("每日 09:00 发送昨日流量摘要")
-                            .font(DS.Typography.body)
+                            .font(DS.Typography.bodyMedium)
                         Text("汇总昨日公网上传量、主要耗流应用与高上传事件次数")
                             .font(DS.Typography.secondary)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     Toggle("", isOn: $appState.settings.dailySummaryNotificationEnabled)
+                        .labelsHidden()
                         .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
 
                 HStack {
@@ -545,17 +619,29 @@ struct SettingsPageView: View {
                     }
                     Spacer()
                     if appState.settings.hotspotGuardEnabled {
-                        Picker("", selection: $appState.settings.hotspotSessionAlertMB) {
-                            Text("满 100 MB 提醒").tag(100.0)
-                            Text("满 200 MB 提醒").tag(200.0)
-                            Text("满 500 MB 提醒").tag(500.0)
-                            Text("满 1 GB 提醒").tag(1000.0)
+                        let hotspotOptions: [(Double, String)] = [
+                            (100.0, "满 100 MB 提醒"),
+                            (200.0, "满 200 MB 提醒"),
+                            (500.0, "满 500 MB 提醒"),
+                            (1000.0, "满 1 GB 提醒")
+                        ]
+                        let currentHSLabel = hotspotOptions.first(where: { abs($0.0 - appState.settings.hotspotSessionAlertMB) < 0.1 })?.1 ?? "满 \(Int(appState.settings.hotspotSessionAlertMB)) MB 提醒"
+                        DSAuroraDropdownMenu(
+                            items: hotspotOptions.map { (val, title) in
+                                DSAuroraMenuItem(id: "hs_\(val)", title: title, isSelected: abs(appState.settings.hotspotSessionAlertMB - val) < 0.1) {
+                                    appState.settings.hotspotSessionAlertMB = val
+                                }
+                            },
+                            width: 160,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: currentHSLabel, isOpen: isOpen, minWidth: 138)
                         }
-                        .labelsHidden()
-                        .frame(width: 142)
                     }
                     Toggle("", isOn: $appState.settings.hotspotGuardEnabled)
+                        .labelsHidden()
                         .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
 
                 Divider()
@@ -609,7 +695,9 @@ struct SettingsPageView: View {
             }
             Spacer()
             Toggle("", isOn: isOn)
+                .labelsHidden()
                 .toggleStyle(.switch)
+                .controlSize(.small)
         }
     }
 
@@ -628,15 +716,28 @@ struct SettingsPageView: View {
 
                 settingRow(label: "计费周期起始日（每月 1–31 日，月底自动对齐）") {
                     HStack(spacing: DS.Space.xs) {
-                        Picker("", selection: $appState.settings.billingStartDay) {
-                            ForEach(1...31, id: \.self) { day in
-                                Text(day >= 29 ? "每月 \(day) 日（月末对齐）" : "每月 \(day) 日").tag(day)
-                            }
+                        let dayLabel = appState.settings.billingStartDay >= 29
+                            ? "每月 \(appState.settings.billingStartDay) 日（月末对齐）"
+                            : "每月 \(appState.settings.billingStartDay) 日"
+                        DSAuroraDropdownMenu(
+                            items: (1...31).map { day in
+                                DSAuroraMenuItem(
+                                    id: "day_\(day)",
+                                    title: day >= 29 ? "每月 \(day) 日（月末对齐）" : "每月 \(day) 日",
+                                    isSelected: appState.settings.billingStartDay == day
+                                ) {
+                                    appState.settings.billingStartDay = day
+                                }
+                            },
+                            width: 196,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: dayLabel, isOpen: isOpen, minWidth: 160)
                         }
-                        .frame(width: 168)
 
                         Text(verbatim: "当前周期: \(Fmt.shortDateFormatter.string(from: cycleRange.start)) – \(Fmt.shortDateFormatter.string(from: cycleRange.end.addingTimeInterval(-1)))")
                             .font(DS.Typography.secondary)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -722,7 +823,7 @@ struct SettingsPageView: View {
                         Button("定位权限（读取 Wi‑Fi 名）…") {
                             NSWorkspace.shared.open(locPrefURL)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.mini)
                         .fixedSize()
                     }
@@ -762,7 +863,7 @@ struct SettingsPageView: View {
                             Button("保存") {
                                 commitLocationRename(loc, showBanner: true)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.small)
                             .font(DS.Typography.secondary)
                             .fixedSize()
@@ -891,7 +992,7 @@ struct SettingsPageView: View {
                     } label: {
                         Label(isQueryingUPnP ? "正在读取路由器数据…" : "读取路由器外网流量", systemImage: "antenna.radiowaves.left.and.right")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .fixedSize()
                     .disabled(isQueryingUPnP)
 
@@ -1006,7 +1107,7 @@ struct SettingsPageView: View {
                     } label: {
                         Label(isScanningLAN ? "正在扫描…" : "扫描局域网设备", systemImage: "dot.radiowaves.left.and.right")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .fixedSize()
                     .disabled(isScanningLAN)
                 }
@@ -1071,7 +1172,7 @@ struct SettingsPageView: View {
                         .onSubmit { addCustomCIDR() }
 
                     Button("添加网段") { addCustomCIDR() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.auroraProminent)
                 }
 
                 if let err = cidrErrorMessage {
@@ -1127,7 +1228,7 @@ struct SettingsPageView: View {
                     } label: {
                         Label("生成报告 (A4 PDF)…", systemImage: "doc.richtext")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .dsPointingHand()
 
                     Button {

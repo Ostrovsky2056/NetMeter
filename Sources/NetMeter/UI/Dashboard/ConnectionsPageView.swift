@@ -649,12 +649,10 @@ struct ConnectionsPageView: View {
                             Button {
                                 NSWorkspace.shared.open(url)
                             } label: {
-                                Image(systemName: "safari")
-                                    .font(.system(size: 11.5))
-                                    .frame(width: 24, height: 22)
+                                DSAuroraActionButtonLabel(title: "", icon: "safari")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
+                            .dsPointingHand()
                             .accessibilityLabel("在浏览器打开端口 \(item.port)")
                             .dsTooltip("在浏览器打开 127.0.0.1:\(item.port)", id: "port_open_\(item.id)")
                         }
@@ -669,13 +667,14 @@ struct ConnectionsPageView: View {
                                 if copiedPortID == item.id { copiedPortID = nil }
                             }
                         } label: {
-                            Image(systemName: copiedPortID == item.id ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(copiedPortID == item.id ? DS.Colors.statusNormal : .primary)
-                                .frame(width: 24, height: 22)
+                            DSAuroraActionButtonLabel(
+                                title: "",
+                                icon: copiedPortID == item.id ? "checkmark" : "doc.on.doc",
+                                tint: copiedPortID == item.id ? DS.Colors.statusNormal : nil
+                            )
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
+                        .dsPointingHand()
                         .accessibilityLabel("复制本地端口地址 \(item.port)")
                         .dsTooltip("复制 127.0.0.1:\(item.port)", id: "port_copy_\(item.id)")
 
@@ -683,37 +682,30 @@ struct ConnectionsPageView: View {
                             Button {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
                             } label: {
-                                Image(systemName: "folder")
-                                    .font(.system(size: 10.5))
-                                    .frame(width: 24, height: 22)
+                                DSAuroraActionButtonLabel(title: "", icon: "folder")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
+                            .dsPointingHand()
                             .accessibilityLabel("在访达中显示 \(item.displayName)")
                             .dsTooltip("在访达中定位程序", id: "port_finder_\(item.id)")
                         }
 
-                        Button(role: .destructive) {
+                        Button {
                             pendingKillPortItem = item
                         } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "xmark.octagon")
-                                    .font(.system(size: 10.5))
-                                Text("释放")
-                                    .font(.system(size: 10.5, weight: .medium))
-                            }
-                            .foregroundStyle(DS.Colors.statusAnomaly)
+                            DSAuroraActionButtonLabel(title: "释放", icon: "xmark.octagon", destructive: true)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
+                        .dsPointingHand()
                         .dsTooltip("结束进程并释放端口 :\(item.port)", id: "port_kill_\(item.id)")
                     }
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .trailing)
                 }
-                .width(min: 155, ideal: 175, max: 210)
+                .width(min: 165, ideal: 185, max: 220)
             }
             .scrollContentBackground(.hidden)
             .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
+            .environment(\.defaultMinListRowHeight, 42)
         }
     }
 

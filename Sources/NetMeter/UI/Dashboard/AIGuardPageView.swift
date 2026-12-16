@@ -36,52 +36,58 @@ struct AIGuardPageView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: DS.Space.md) {
-                // 顶部三分区分段导航 + 快捷状态摘要
-                subTabNavigationBar
+        VStack(spacing: 0) {
+            // 顶部固定三分区分段导航 + 快捷状态摘要（与全站其他页面一致，滚动时保持置顶）
+            subTabNavigationBar
+                .padding(.horizontal, DS.Space.md)
+                .frame(height: 44)
 
-                if let danger = guardSvc.activeDangerBanner {
-                    dangerAlertBanner(danger)
-                }
+            Divider().opacity(0.55)
 
-                if guardSvc.clashSixPillars.legacyBackup.anyPendingRecovery {
-                    backupRecoveryBanner(guardSvc.clashSixPillars.legacyBackup)
-                }
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.md) {
+                    if let danger = guardSvc.activeDangerBanner {
+                        dangerAlertBanner(danger)
+                    }
 
-                switch selectedTab {
-                case .usage:
-                    // 分区 1：高频主屏 —— 本地 AI 用量、费用估算、缓存命中率、5 小时窗口倒计时与活跃工作区
-                    AIGuardUsageOverviewView(
-                        appState: appState,
-                        guardSvc: guardSvc,
-                        onJumpToDiagnosis: {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                selectedTab = .exitAndDiagnosis
+                    if guardSvc.clashSixPillars.legacyBackup.anyPendingRecovery {
+                        backupRecoveryBanner(guardSvc.clashSixPillars.legacyBackup)
+                    }
+
+                    switch selectedTab {
+                    case .usage:
+                        // 分区 1：高频主屏 —— 本地 AI 用量、费用估算、缓存命中率、5 小时窗口倒计时与活跃工作区
+                        AIGuardUsageOverviewView(
+                            appState: appState,
+                            guardSvc: guardSvc,
+                            onJumpToDiagnosis: {
+                                withAnimation(.easeInOut(duration: 0.18)) {
+                                    selectedTab = .exitAndDiagnosis
+                                }
                             }
+                        )
+
+                    case .exitAndDiagnosis:
+                        // 分区 2：AI 出口保护主控台 + 一键分层诊断/官方状态页/基线对比/恢复提醒 + 活跃进程三跳链路
+                        AIExitHeroSectionView(
+                            appState: appState,
+                            guardSvc: guardSvc,
+                            onOpenRepairSheet: { showRepairSheet = true }
+                        )
+                        AIGuardDiagnosisSectionView(appState: appState, guardSvc: guardSvc)
+                        AIActiveConnectionsSectionView(appState: appState, guardSvc: guardSvc)
+
+                    case .rulesAndConfig:
+                        // 分区 3：六维防漏评估 + Clash/CLI 规则工具箱 + 本地推理监听 + 保护记录
+                        AIConfigAndBypassSectionView(appState: appState, guardSvc: guardSvc)
+                        AIToolsAndExportSectionView(appState: appState, guardSvc: guardSvc)
+                        if !guardSvc.shieldLogs.isEmpty {
+                            collapsibleLogsCard
                         }
-                    )
-
-                case .exitAndDiagnosis:
-                    // 分区 2：AI 出口保护主控台 + 一键分层诊断/官方状态页/基线对比/恢复提醒 + 活跃进程三跳链路
-                    AIExitHeroSectionView(
-                        appState: appState,
-                        guardSvc: guardSvc,
-                        onOpenRepairSheet: { showRepairSheet = true }
-                    )
-                    AIGuardDiagnosisSectionView(appState: appState, guardSvc: guardSvc)
-                    AIActiveConnectionsSectionView(appState: appState, guardSvc: guardSvc)
-
-                case .rulesAndConfig:
-                    // 分区 3：六维防漏评估 + Clash/CLI 规则工具箱 + 本地推理监听 + 保护记录
-                    AIConfigAndBypassSectionView(appState: appState, guardSvc: guardSvc)
-                    AIToolsAndExportSectionView(appState: appState, guardSvc: guardSvc)
-                    if !guardSvc.shieldLogs.isEmpty {
-                        collapsibleLogsCard
                     }
                 }
+                .padding(DS.Space.md)
             }
-            .padding(DS.Space.md)
         }
         .sheet(isPresented: $showRepairSheet) {
             AIRepairChecklistSheet(appState: appState, guardSvc: guardSvc)
@@ -96,19 +102,19 @@ struct AIGuardPageView: View {
 
     private var subTabNavigationBar: some View {
         HStack(spacing: DS.Space.sm) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 ForEach(SubTab.allCases) { tab in
                     let isSelected = selectedTab == tab
                     Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
+                        withAnimation(.easeInOut(duration: 0.16)) {
                             selectedTab = tab
                         }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: tab.iconName)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                             Text(tab.rawValue)
-                                .font(.system(size: 12, weight: isSelected ? .bold : .medium))
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                             if tab == .exitAndDiagnosis && (guardSvc.activeDangerBanner != nil || guardSvc.diagnosis.recoveryWatch != nil) {
                                 Circle()
                                     .fill(guardSvc.activeDangerBanner != nil ? DS.Colors.statusAnomaly : DS.Colors.download)
@@ -117,34 +123,29 @@ struct AIGuardPageView: View {
                             if tab == .rulesAndConfig && !guardSvc.repairPlanItems.isEmpty {
                                 Text(verbatim: "\(guardSvc.repairPlanItems.count)")
                                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(DS.Colors.statusNotice.opacity(0.22), in: Capsule())
                                     .foregroundStyle(DS.Colors.statusNotice)
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6.5)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5.5)
                         .background(
-                            isSelected ? DS.Colors.download.opacity(0.20) : Color.clear,
+                            isSelected ? (colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.08)) : Color.clear,
                             in: Capsule()
                         )
-                        .overlay(
-                            Capsule().strokeBorder(
-                                isSelected ? DS.Colors.download.opacity(0.45) : Color.clear,
-                                lineWidth: 0.9
-                            )
-                        )
-                        .foregroundStyle(isSelected ? DS.Colors.download : .primary.opacity(0.82))
+                        .foregroundStyle(isSelected ? Color.primary : .secondary)
                     }
                     .buttonStyle(.plain)
                     .dsPointingHand()
                 }
             }
-            .padding(3)
+            .padding(2.5)
             .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
             .overlay(
-                Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
+                Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme).opacity(0.7), lineWidth: 0.65)
             )
 
             Spacer()
@@ -199,7 +200,7 @@ struct AIGuardPageView: View {
                 Button("关闭防漏拦截并恢复连接") {
                     guardSvc.toggleCLINetblock()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.auroraProminent)
                 .tint(DS.Colors.statusNotice)
                 .controlSize(.small)
                 .disabled(guardSvc.cliNetblockStatus.isBusy)
@@ -209,7 +210,7 @@ struct AIGuardPageView: View {
                     Button("查看配置建议 (\(guardSvc.repairPlanItems.count))") {
                         showRepairSheet = true
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .controlSize(.small)
                     .fixedSize()
                 }
@@ -217,7 +218,7 @@ struct AIGuardPageView: View {
                 Button("重新检查出口") {
                     appState.runAIGuardExitCheckNow()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
                 .fixedSize()
             }
@@ -250,7 +251,7 @@ struct AIGuardPageView: View {
                 Button("还原 ~/.claude 备份") {
                     guardSvc.restoreClaudeCLIBackup()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
                 .fixedSize()
             }
@@ -259,7 +260,7 @@ struct AIGuardPageView: View {
                 Button("还原 Clash 配置备份") {
                     guardSvc.cleanLegacyModifications()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
                 .fixedSize()
             }
@@ -293,25 +294,30 @@ struct AIGuardPageView: View {
                 .dsPointingHand()
 
                 if showLogsExpanded {
-                    ForEach(guardSvc.shieldLogs.prefix(10)) { log in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(verbatim: Fmt.timeHMSFormatter.string(from: log.timestamp))
-                                .font(DS.Typography.monoCaption)
-                                .monospacedDigit()
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 64, alignment: .leading)
-                            DSStatusBadge(level: log.level)
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                Text(verbatim: maskIP(log.title))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                Text(verbatim: maskIP(log.detail))
-                                    .font(DS.Typography.secondary)
-                                    .foregroundStyle(.secondary)
+                    ScrollView(.vertical, showsIndicators: guardSvc.shieldLogs.count > 6) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(guardSvc.shieldLogs) { log in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Text(verbatim: Fmt.timeHMSFormatter.string(from: log.timestamp))
+                                        .font(DS.Typography.monoCaption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                        .frame(width: 64, alignment: .leading)
+                                    DSStatusBadge(level: log.level)
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(verbatim: maskIP(log.title))
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                        Text(verbatim: maskIP(log.detail))
+                                            .font(DS.Typography.secondary)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 2.5)
                             }
-                            Spacer()
                         }
-                        .padding(.vertical, 2.5)
                     }
+                    .frame(maxHeight: 240)
                 }
             }
         }
@@ -494,44 +500,41 @@ private struct AIExitHeroSectionView: View {
                 }
             }
 
-            // 四路独立实测对照卡（Claude 与 ChatGPT 严格独立测得，绝不互相冒充）
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: DS.Space.sm),
-                    GridItem(.flexible(), spacing: DS.Space.sm),
-                    GridItem(.flexible(), spacing: DS.Space.sm),
-                    GridItem(.flexible(), spacing: DS.Space.sm),
-                ],
-                spacing: DS.Space.sm
-            ) {
-                exitLaneCard(
-                    laneKey: "cn_ref",
-                    title: "国内网站出口",
-                    targetNote: "api.bilibili.com / 4.ipw.cn",
-                    lane: split.chinaDirect,
-                    highlightBorder: false
-                )
-                exitLaneCard(
-                    laneKey: "cf_ref",
-                    title: "常规海外出口",
-                    targetNote: "1.1.1.1/cdn-cgi/trace",
-                    lane: split.cloudflareGlobal,
-                    highlightBorder: false
-                )
-                exitLaneCard(
-                    laneKey: "claude_web",
-                    title: "Claude 实测出口",
-                    targetNote: "claude.ai/cdn-cgi/trace",
-                    lane: split.claudeWeb,
-                    highlightBorder: true
-                )
-                exitLaneCard(
-                    laneKey: "openai_web",
-                    title: "ChatGPT 实测出口",
-                    targetNote: "chatgpt.com/cdn-cgi/trace",
-                    lane: split.openAIChatGPT,
-                    highlightBorder: true
-                )
+            // 四路独立实测对照条（单卡四联 + 1px 细竖线，与「用量与额度」汇总条视觉统一）
+            DSCard(padding: 0) {
+                HStack(spacing: 0) {
+                    exitLaneCard(
+                        laneKey: "cn_ref",
+                        title: "国内网站出口",
+                        targetNote: "api.bilibili.com / 4.ipw.cn",
+                        lane: split.chinaDirect,
+                        highlightBorder: false
+                    )
+                    exitLaneHairline
+                    exitLaneCard(
+                        laneKey: "cf_ref",
+                        title: "常规海外出口",
+                        targetNote: "1.1.1.1/cdn-cgi/trace",
+                        lane: split.cloudflareGlobal,
+                        highlightBorder: false
+                    )
+                    exitLaneHairline
+                    exitLaneCard(
+                        laneKey: "claude_web",
+                        title: "Claude 实测出口",
+                        targetNote: "claude.ai/cdn-cgi/trace",
+                        lane: split.claudeWeb,
+                        highlightBorder: true
+                    )
+                    exitLaneHairline
+                    exitLaneCard(
+                        laneKey: "openai_web",
+                        title: "ChatGPT 实测出口",
+                        targetNote: "chatgpt.com/cdn-cgi/trace",
+                        lane: split.openAIChatGPT,
+                        highlightBorder: true
+                    )
+                }
             }
         }
     }
@@ -577,7 +580,7 @@ private struct AIExitHeroSectionView: View {
                             .font(.system(size: 11, weight: .semibold))
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.auroraProminent)
                 .tint(guardSvc.cliNetblockStatus.isNetblocked ? DS.Colors.statusNotice : DS.Colors.download.opacity(0.85))
                 .controlSize(.small)
                 .fixedSize()
@@ -598,7 +601,7 @@ private struct AIExitHeroSectionView: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aurora)
             .tint(guardSvc.repairPlanItems.isEmpty ? .secondary : DS.Colors.download)
             .controlSize(.small)
             .fixedSize()
@@ -616,7 +619,7 @@ private struct AIExitHeroSectionView: View {
                     Button("取消") {
                         guardSvc.unlockStickyIP()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.mini)
                 }
                 .padding(.horizontal, 8)
@@ -631,7 +634,7 @@ private struct AIExitHeroSectionView: View {
                     Label("记住当前出口 IP", systemImage: "pin")
                         .font(.system(size: 11, weight: .medium))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
                 .disabled(candidate.isEmpty)
                 .fixedSize()
@@ -640,27 +643,26 @@ private struct AIExitHeroSectionView: View {
 
             // 4. 免打扰窗口
             if guardSvc.pauseUntilDate != nil {
-                Button("结束免打扰") {
+                Button {
                     guardSvc.resumeFromPause()
+                } label: {
+                    DSAuroraActionButtonLabel(title: "结束免打扰", icon: "bell", prominent: true)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .dsPointingHand()
                 .fixedSize()
             } else {
-                Menu {
-                    Button("免打扰 5 分钟") { guardSvc.pauseShield(minutes: 5) }
-                    Button("免打扰 15 分钟") { guardSvc.pauseShield(minutes: 15) }
-                    Button("免打扰 30 分钟") { guardSvc.pauseShield(minutes: 30) }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 10.5))
-                        Text("免打扰窗口")
-                            .font(.system(size: 11, weight: .medium))
-                    }
+                DSAuroraDropdownMenu(
+                    items: [
+                        DSAuroraMenuItem(id: "pause_5", title: "免打扰 5 分钟") { guardSvc.pauseShield(minutes: 5) },
+                        DSAuroraMenuItem(id: "pause_15", title: "免打扰 15 分钟") { guardSvc.pauseShield(minutes: 15) },
+                        DSAuroraMenuItem(id: "pause_30", title: "免打扰 30 分钟") { guardSvc.pauseShield(minutes: 30) }
+                    ],
+                    width: 156,
+                    alignTrailing: true
+                ) { isOpen in
+                    DSAuroraDropdownTrigger(title: "免打扰窗口", icon: "clock", isOpen: isOpen)
                 }
-                .menuStyle(.borderedButton)
-                .controlSize(.small)
                 .fixedSize()
             }
         }
@@ -694,14 +696,14 @@ private struct AIExitHeroSectionView: View {
                 Button("取消") {
                     showNetblockConfirmPopover = false
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.small)
 
                 Button(isBlocked ? "确认关闭并恢复联网" : "确认开启临时拦截") {
                     showNetblockConfirmPopover = false
                     guardSvc.toggleCLINetblock()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.auroraProminent)
                 .tint(isBlocked ? DS.Colors.statusNormal : DS.Colors.statusNotice)
                 .controlSize(.small)
             }
@@ -723,15 +725,6 @@ private struct AIExitHeroSectionView: View {
             return maskIP(lane.ip)
         }()
         let isCopied = copiedLaneKey == laneKey
-        let borderColor: Color = {
-            if lane.level == .anomaly && lane.isReady {
-                return DS.Colors.statusAnomaly.opacity(0.50)
-            }
-            if highlightBorder && lane.state == .observedOverseas {
-                return DS.Colors.download.opacity(colorScheme == .dark ? 0.42 : 0.32)
-            }
-            return DS.Colors.cardBorder(colorScheme)
-        }()
         let copyTooltipText = appState.settings.maskPublicIPs ? "复制原始未打码 IP" : "复制出口 IP"
 
         return VStack(alignment: .leading, spacing: 6) {
@@ -785,16 +778,16 @@ private struct AIExitHeroSectionView: View {
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, minHeight: 98, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                .fill(DS.Colors.cardSurfaceGradient(colorScheme))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: highlightBorder ? 1.05 : 0.85)
-        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+    }
+
+    private var exitLaneHairline: some View {
+        Rectangle()
+            .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+            .frame(width: 1)
+            .padding(.vertical, 12)
     }
 }
 
@@ -860,7 +853,7 @@ private struct AIActiveConnectionsSectionView: View {
                     } label: {
                         Label("刷新链路", systemImage: "arrow.clockwise")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .dsPointingHand()
@@ -1058,7 +1051,7 @@ private struct AIConfigAndBypassSectionView: View {
                     Button("WebRTC / DNS 深度体检…") {
                         appState.selectedDashboardSection = .ipAudit
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .dsPointingHand()
@@ -1074,7 +1067,7 @@ private struct AIConfigAndBypassSectionView: View {
                             Text("刷新核查")
                         }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
                     .fixedSize()
                     .dsPointingHand()
@@ -1325,7 +1318,7 @@ private struct AIToolsAndExportSectionView: View {
                                 Text(guardSvc.isProbingGateways ? "测试中…" : "测试连通与延迟")
                             }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .disabled(guardSvc.isProbingGateways)
                         .fixedSize()
@@ -1376,7 +1369,7 @@ private struct AIToolsAndExportSectionView: View {
                             Button("还原修改前备份") {
                                 guardSvc.restoreClaudeCLIBackup()
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.mini)
                             .fixedSize()
                         }
@@ -1394,7 +1387,7 @@ private struct AIToolsAndExportSectionView: View {
                                 : customCLIProxyInput
                             guardSvc.applyClaudeCLIProxyBinding(proxyURL: target)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.small)
                         .fixedSize()
 
@@ -1419,31 +1412,42 @@ private struct AIToolsAndExportSectionView: View {
                             .font(.system(size: 12, weight: .bold))
                         Spacer()
 
-                        Picker("", selection: $selectedExportTab) {
-                            ForEach(ExportTabKind.allCases) { tab in
-                                Text(tab.rawValue).tag(tab)
-                            }
+                        DSAuroraDropdownMenu(
+                            items: ExportTabKind.allCases.map { tab in
+                                DSAuroraMenuItem(id: tab.rawValue, title: tab.rawValue, isSelected: selectedExportTab == tab) {
+                                    selectedExportTab = tab
+                                }
+                            },
+                            width: 210,
+                            alignTrailing: true
+                        ) { isOpen in
+                            DSAuroraDropdownTrigger(title: selectedExportTab.rawValue, isOpen: isOpen, minWidth: 185)
                         }
-                        .labelsHidden()
-                        .frame(width: 205)
 
                         if selectedExportTab == .proxyRules {
-                            Picker("", selection: $guardSvc.selectedRuleFormat) {
-                                ForEach(ProxyRuleClientFormat.allCases) { fmt in
-                                    Text(fmt.rawValue).tag(fmt)
-                                }
+                            DSAuroraDropdownMenu(
+                                items: ProxyRuleClientFormat.allCases.map { fmt in
+                                    DSAuroraMenuItem(id: fmt.rawValue, title: fmt.rawValue, isSelected: guardSvc.selectedRuleFormat == fmt) {
+                                        guardSvc.selectedRuleFormat = fmt
+                                    }
+                                },
+                                width: 170,
+                                alignTrailing: true
+                            ) { isOpen in
+                                DSAuroraDropdownTrigger(title: guardSvc.selectedRuleFormat.rawValue, isOpen: isOpen, minWidth: 140)
                             }
-                            .labelsHidden()
-                            .frame(width: 150)
                         }
 
                         Button {
                             copySnippet(activeExportSnippet, tag: "export_main")
                         } label: {
-                            Label(copiedTag == "export_main" ? "已复制片段" : "复制片段", systemImage: copiedTag == "export_main" ? "checkmark" : "doc.on.doc")
+                            DSAuroraActionButtonLabel(
+                                title: copiedTag == "export_main" ? "已复制片段" : "复制片段",
+                                icon: copiedTag == "export_main" ? "checkmark" : "doc.on.doc",
+                                prominent: true
+                            )
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        .buttonStyle(.plain)
                         .fixedSize()
                         .dsPointingHand()
                     }
@@ -1472,7 +1476,7 @@ private struct AIToolsAndExportSectionView: View {
                         Button("重新扫描") {
                             guardSvc.scanLocalLLMExposuresAsync()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .controlSize(.mini)
                         .fixedSize()
                     }
@@ -1497,7 +1501,7 @@ private struct AIToolsAndExportSectionView: View {
                                     Button(copiedTag == tag ? "已复制参数 ✓" : "复制收敛命令") {
                                         copySnippet(exp.hardenCommand, tag: tag)
                                     }
-                                    .buttonStyle(.bordered)
+                                    .buttonStyle(.aurora)
                                     .controlSize(.mini)
                                     .fixedSize()
                                 }
@@ -1539,7 +1543,7 @@ private struct AIRepairChecklistSheet: View {
                 }
                 Spacer()
                 Button("关闭") { dismiss() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
             }
 
@@ -1578,14 +1582,14 @@ private struct AIRepairChecklistSheet: View {
                 Button("取消") {
                     dismiss()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
 
                 let touchesFiles = guardSvc.repairPlanItems.contains {
                     selectedIDs.contains($0.id) && $0.kind != .lockCurrentStickyExitIP
                 }
                 if selectedIDs.isEmpty {
                     Button("请先勾选要应用的项目") {}
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.aurora)
                         .disabled(true)
                 } else {
                     Button {
@@ -1603,7 +1607,7 @@ private struct AIRepairChecklistSheet: View {
                                  : "保存本地提醒设置 (\(selectedIDs.count))")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .disabled(guardSvc.isExecutingRepair)
                 }
             }
@@ -1654,7 +1658,7 @@ private struct AIRepairChecklistSheet: View {
                                 NSPasteboard.general.setString(snippet, forType: .string)
                                 copiedItemID = item.id
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.aurora)
                             .controlSize(.small)
 
                             Button(isExpanded ? "收起预览" : "预览内容") {

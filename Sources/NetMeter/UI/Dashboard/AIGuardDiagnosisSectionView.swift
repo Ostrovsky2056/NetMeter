@@ -88,7 +88,7 @@ struct AIGuardDiagnosisSectionView: View {
                         .font(.system(size: 11.5, weight: .medium))
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aurora)
             .controlSize(.small)
             .fixedSize()
             .dsPointingHand()
@@ -210,7 +210,7 @@ struct AIGuardDiagnosisSectionView: View {
             Button("停止提醒") {
                 diagSvc.stopRecoveryWatch(reason: "用户手动停止恢复提醒")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.aurora)
             .controlSize(.mini)
             .fixedSize()
             .dsPointingHand()
@@ -342,7 +342,7 @@ struct AIGuardDiagnosisSectionView: View {
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.auroraProminent)
                     .tint(DS.Colors.download)
                     .controlSize(.mini)
                     .disabled(isWatchingThis)
@@ -415,7 +415,7 @@ struct AIGuardDiagnosisSectionView: View {
                 Button(existing == nil ? "保存为正常基线" : "更新基线") {
                     diagSvc.saveCurrentRunAsBaseline()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.aurora)
                 .controlSize(.mini)
                 .fixedSize()
                 .dsPointingHand()
@@ -424,7 +424,7 @@ struct AIGuardDiagnosisSectionView: View {
                     Button("删除基线") {
                         diagSvc.deleteBaseline(preset: run.preset, locationId: run.locationId)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.mini)
                     .fixedSize()
                     .dsPointingHand()
@@ -581,7 +581,7 @@ struct AIGuardDiagnosisSectionView: View {
                     Button("清空记录") {
                         diagSvc.clearTimeline()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.mini)
                     .fixedSize()
                     .dsPointingHand()
@@ -644,7 +644,7 @@ struct AIGuardDiagnosisSectionView: View {
                 }
                 Spacer()
                 Button("关闭") { showSummarySheet = false }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.aurora)
                     .controlSize(.small)
             }
 
@@ -672,7 +672,7 @@ struct AIGuardDiagnosisSectionView: View {
                 } label: {
                     Label("复制到剪贴板", systemImage: "doc.on.doc")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.auroraProminent)
                 .controlSize(.regular)
             }
         }

@@ -513,19 +513,10 @@ struct DestinationsPageView: View {
 
             Divider().frame(height: 16)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(ChannelFilter.allCases) { f in
-                        DSFilterPill(
-                            title: f.rawValue,
-                            isSelected: channelFilter == f
-                        ) {
-                            channelFilter = f
-                        }
-                        .focusEffectDisabled()
-                    }
-                }
-            }
+            DSSegmentedControl(
+                selection: $channelFilter,
+                options: ChannelFilter.allCases.map { DSSegmentedOption($0, $0.rawValue) }
+            )
 
             Spacer(minLength: 4)
 
@@ -715,24 +706,20 @@ struct DestinationsPageView: View {
                             Button {
                                 siteDetailSelection = SiteDetailSelection(id: cleanDestKey)
                             } label: {
-                                Label("分时监控", systemImage: "chart.bar.xaxis")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                DSAuroraActionButtonLabel(title: "分时监控", icon: "chart.bar.xaxis")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
                             .dsPointingHand()
                             .dsTooltip("展开该站点的分小时上传/下载柱状图、夜间时段统计与实时连接快照", id: "dest_site_drilldown")
 
                             Button {
                                 appState.inspectTargetInIPAudit(cleanDestKey)
                             } label: {
-                                Label("IP深查", systemImage: "bolt.shield")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                DSAuroraActionButtonLabel(title: "IP深查", icon: "bolt.shield")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(.plain)
                             .dsPointingHand()
                             .dsTooltip("在 IP 体检中心深查该目标的真伪家宽、BGP 上游线路与黑名单信誉", id: "dest_deep_ip_audit")
                         }
@@ -1000,15 +987,19 @@ private struct SiteMonitorDetailSheet: View {
             Button {
                 reloadData(flushFirst: true)
             } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
+                DSAuroraActionButtonLabel(title: "刷新", icon: "arrow.clockwise")
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.plain)
             .dsPointingHand()
 
-            Button("关闭") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.cancelAction)
+            Button {
+                dismiss()
+            } label: {
+                DSAuroraActionButtonLabel(title: "关闭", prominent: true)
+            }
+            .buttonStyle(.plain)
+            .dsPointingHand()
+            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, DS.Space.lg)
         .padding(.vertical, DS.Space.md)

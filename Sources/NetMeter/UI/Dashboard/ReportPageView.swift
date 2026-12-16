@@ -150,12 +150,12 @@ struct ReportPageView: View {
             Spacer(minLength: 8)
 
             if let url = savedURL {
-                Button("在访达中显示") {
+                Button {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
+                } label: {
+                    DSAuroraActionButtonLabel(title: "在访达中显示", icon: "folder")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .font(DS.Typography.secondary)
+                .buttonStyle(.plain)
                 .fixedSize()
                 .dsPointingHand()
             }

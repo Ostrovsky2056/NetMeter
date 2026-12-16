@@ -499,48 +499,41 @@ struct OverviewPageView: View {
         return DSCard(padding: DS.Space.md, hoverable: true) {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 HStack(spacing: 4) {
-                    Menu {
-                        Section("切换周期统计范围") {
-                            ForEach(OverviewCycleMode.allCases) { mode in
-                                Button {
-                                    appState.settings.overviewCycleMode = mode
-                                } label: {
-                                    HStack {
-                                        Text(mode.title)
-                                        if appState.settings.overviewCycleMode == mode {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
+                    DSAuroraDropdownMenu(
+                        items: OverviewCycleMode.allCases.map { mode in
+                            DSAuroraMenuItem(
+                                id: "mode_\(mode.rawValue)",
+                                title: mode.title,
+                                isSelected: appState.settings.overviewCycleMode == mode
+                            ) {
+                                appState.settings.overviewCycleMode = mode
                             }
-                        }
-                        Menu("账单周期起始日（当前每月 \(appState.settings.billingStartDay) 日）") {
-                            ForEach([1, 5, 10, 15, 20, 25], id: \.self) { day in
-                                Button("每月 \(day) 日起算") {
-                                    appState.settings.billingStartDay = day
-                                    appState.settings.overviewCycleMode = .billingCycle
-                                }
+                        } + [
+                            DSAuroraMenuItem(
+                                id: "billing_cfg",
+                                title: "配置账单起始日（每月 \(appState.settings.billingStartDay) 日）与配额…",
+                                icon: "slider.horizontal.3",
+                                isDividerBefore: true
+                            ) {
+                                appState.selectedDashboardSection = .settings
                             }
-                        }
-                        Divider()
-                        Button("在设置中配置月度流量配额…") {
-                            appState.selectedDashboardSection = .settings
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
+                        ],
+                        width: 244,
+                        alignTrailing: false
+                    ) { isOpen in
+                        HStack(spacing: 4) {
                             Text(verbatim: info.modeLabel)
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
+                            Image(systemName: "chevron.down")
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(isOpen ? 180 : 0))
                         }
                         .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .dsPointingHand()
 
                     Spacer(minLength: 2)
 
