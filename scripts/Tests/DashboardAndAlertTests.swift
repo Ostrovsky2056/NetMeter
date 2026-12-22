@@ -77,14 +77,23 @@ enum DashboardAndAlertTests {
         let old = collector.replaySample(flow: flow(active.activeConnections, at: Date().addingTimeInterval(-31)))
         expect(old.activeConnections.isEmpty && old.processRates.ranked.isEmpty, "expire stalled traffic")
 
+        // 菜单切换会异步保存设置。通过同一写队列读回设置后，再从第二个连接安装回滚触发器。
+        expect(db.loadSettings().menuBarMode == .graphAndDualLine, "persist the most recent menu mode")
         var handle: OpaquePointer?
         guard sqlite3_open(url.path, &handle) == SQLITE_OK, let sql = handle else {
+            if let handle { sqlite3_close(handle) }
             expect(false, "open second connection")
             return
         }
         defer { sqlite3_close(sql) }
+        sqlite3_busy_timeout(sql, 3_000)
+        func executeFixture(_ statement: String, _ label: String) -> Bool {
+            let result = sqlite3_exec(sql, statement, nil, nil, nil)
+            expect(result == SQLITE_OK, "\(label) (\(result)): \(String(cString: sqlite3_errmsg(sql)))")
+            return result == SQLITE_OK
+        }
         let failInsert = "CREATE TRIGGER abort_batch BEFORE INSERT ON totals_hour BEGIN SELECT RAISE(ABORT, 'failed batch'); END;"
-        expect(sqlite3_exec(sql, failInsert, nil, nil, nil) == SQLITE_OK, "install rollback fixture")
+        guard executeFixture(failInsert, "install rollback fixture") else { return }
         collector.replaySample(interface: interface(10_000_000))
         await flush(collector)
         let dayStart = TimeBucket.startOfDay()
@@ -94,7 +103,7 @@ enum DashboardAndAlertTests {
         state.refreshAggregatedStatsAsync()
         await waitFor("failed flush") { state.dbFlushGeneration > generation }
         expect(stored() == 0 && state.todayBucket.totalUp == 10_000_000, "failed flush keeps the pending batch once")
-        expect(sqlite3_exec(sql, "DROP TRIGGER abort_batch;", nil, nil, nil) == SQLITE_OK, "allow retry")
+        guard executeFixture("DROP TRIGGER abort_batch;", "allow retry") else { return }
         generation = state.dbFlushGeneration
         await flush(collector)
         await waitFor("retry flush") { state.dbFlushGeneration > generation }
