@@ -7,7 +7,7 @@ import SwiftUI
 private var passedAssertions = 0
 private var failedAssertions = 0
 
-private func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #fileID, line: Int = #line) {
+func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #fileID, line: Int = #line) {
     if condition() {
         passedAssertions += 1
     } else {
@@ -16,7 +16,8 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String, fil
     }
 }
 
-private func runCoreRegressionSuite() {
+@MainActor
+private func runCoreRegressionSuite() async {
     print("▶ Running NetMeter 3.5 Core Regression Suite...")
 
     // 1. 32-bit Counter Wrap vs USB/Dock NIC Reset
@@ -386,7 +387,9 @@ private func runCoreRegressionSuite() {
             fdGroup.leave()
         }
     }
-    fdGroup.wait()
+    await withCheckedContinuation { done in
+        fdGroup.notify(queue: .main) { done.resume() }
+    }
     expect(socketFailureCount == 0, "Concurrent SafeProcessRunner timeouts must not corrupt or exhaust socket FDs")
 
     // 14. Hard Deadline SafeProcessRunner Timeout When Grandchild Holds Stdout (R2-P2-01)
@@ -880,7 +883,7 @@ private func runCoreRegressionSuite() {
         expect(resolvedFake.destKey == "anthropic.com" && resolvedFake.serviceName == "Anthropic", "Fake-IP with known hostname must normalize to anthropic.com / Anthropic instead of Fake-IP placeholder (got \(resolvedFake))")
 
         // 23d. PopoverSideFlyoutView must hug intrinsic content height (never inflate to tall Top-10 Popover maxAllowedHeight)
-        MainActor.assumeIsolated {
+        do {
             let flyDBURL = tmpDir.appendingPathComponent("nm_flyout_reg_\(ProcessInfo.processInfo.processIdentifier).sqlite")
             defer {
                 try? FileManager.default.removeItem(at: flyDBURL)
@@ -1063,25 +1066,13 @@ private func runCoreRegressionSuite() {
                 lastLocationId: "default"
             )
 
-            let sem = DispatchSemaphore(value: 0)
-            var gotPts: [DestinationHourlyPoint] = []
-            var gotApps: [DestinationAppSlice] = []
-            sdb.queryDestinationHourlySeriesAsync(
-                domainPattern: "play.googleapis.com",
-                from: prevHr,
-                to: curHr + 3600,
-                locationFilter: .allLocations
-            ) { pts, apps in
-                MainActor.assumeIsolated {
-                    gotPts = pts
-                    gotApps = apps
-                }
-                sem.signal()
-            }
-            // RunLoop spin so DispatchQueue.main.async completes on main thread
-            let deadline = Date().addingTimeInterval(2.0)
-            while Date() < deadline && sem.wait(timeout: .now()) != .success {
-                RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            let (gotPts, gotApps): ([DestinationHourlyPoint], [DestinationAppSlice]) = await withCheckedContinuation { done in
+                sdb.queryDestinationHourlySeriesAsync(
+                    domainPattern: "play.googleapis.com",
+                    from: prevHr,
+                    to: curHr + 3600,
+                    locationFilter: .allLocations
+                ) { pts, apps in done.resume(returning: (pts, apps)) }
             }
             let totalSiteUp = gotPts.reduce(UInt64(0)) { $0 &+ $1.wanUp }
             expect(totalSiteUp == 350_000_000, "queryDestinationHourlySeriesAsync must sum exact domain hours (got \(totalSiteUp))")
@@ -1099,7 +1090,8 @@ private func runCoreRegressionSuite() {
 
 @main
 enum NetMeterTestMain {
-    static func main() {
-        runCoreRegressionSuite()
+    @MainActor
+    static func main() async {
+        await runCoreRegressionSuite()
     }
 }
