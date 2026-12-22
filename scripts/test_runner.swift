@@ -463,6 +463,8 @@ private func runCoreRegressionSuite() async {
         expect(100_000 + totalDeltaDown == 1_450_000, "Saved(100k) + sum(deltas)(\(totalDeltaDown)) must equal exact final truth 1,450,000 without double counting")
     }
 
+    TrafficAccountingTests.run()
+
     // 16. Bounded 2D Matrix Apportionment Across Hour/Location Buckets (R2-P1-01)
     do {
         let m2 = TrafficCollector.apportionMatrix(itemTotals: [1, 1], bucketCaps: [1, 1])

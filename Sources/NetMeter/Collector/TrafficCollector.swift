@@ -78,6 +78,8 @@ final class TrafficCollector: @unchecked Sendable {
     private var settings: AppSettingsData
     private var customRules: [CIDRRule] = []
     private var sinceDate: Date = Date()
+    private var startupDate = Date()
+    private var startupLocationID = "loc_unattributed_gap"
 
     private var currentLocation = NetworkLocationRecord(
         locationId: "loc_home_default",
@@ -165,31 +167,10 @@ final class TrafficCollector: @unchecked Sendable {
                 }
             }
 
-            if gap.gapUp > 0 || gap.gapDown > 0 {
-                let now = Date()
-                // 仅当同一次开机且未发生网络切换时续算至原位置；跨网络停机差额单列至「停机期间未归属续算」（默认不混入宽带或热点对账）
-                let gapLocationId: String
-                if let lastLoc = baseline.lastLocationId, lastLoc == self.currentLocation.locationId {
-                    gapLocationId = lastLoc
-                } else {
-                    let gapDet = DetectedNetworkLocation(
-                        locationId: "loc_unattributed_gap",
-                        suggestedName: "停机期间网卡续算",
-                        ssid: "",
-                        gatewayIP: "",
-                        gatewayMAC: "",
-                        interfaceName: self.currentLocation.interfaceName,
-                        isHotspotLikely: true
-                    )
-                    _ = self.db.registerOrTouchLocation(gapDet)
-                    gapLocationId = "loc_unattributed_gap"
-                }
-                let minKey = Database.MinuteLocKey(ts: TimeBucket.startOfMinute(now), locationId: gapLocationId)
-                let hrKey = Database.HourLocKey(hourTs: TimeBucket.startOfHour(now), locationId: gapLocationId)
-                let b = TrafficBucket(totalUp: gap.gapUp, totalDown: gap.gapDown)
-                self.pendingMinutes[minKey, default: TrafficBucket()].add(b)
-                self.pendingHours[hrKey, default: TrafficBucket()].add(b)
-            }
+            self.startupDate = Date()
+            self.startupLocationID = baseline.lastLocationId == self.currentLocation.locationId
+                ? self.currentLocation.locationId : "loc_unattributed_gap"
+            self.recordStartupGapLocked(up: gap.gapUp, down: gap.gapDown)
             _ = self.flushLocked()
 
             let now = Date()
@@ -406,9 +387,10 @@ final class TrafficCollector: @unchecked Sendable {
             }
             let ok = self.db.resetAllTrafficData(
                 currentBootTime: self.interfaceSampler.bootTime,
-                currentIfLast: self.interfaceSampler.ifLastDictionary
+                currentIfLast: self.interfaceSampler.verifiedBaselines
             )
             if ok {
+                self.interfaceSampler.discardUnverifiedHistory()
                 self.resetGeneration &+= 1
                 self.pendingMinutes.removeAll()
                 self.pendingHours.removeAll()
@@ -510,7 +492,7 @@ final class TrafficCollector: @unchecked Sendable {
         let targetFlowInterval: TimeInterval
         switch settings.flowRefreshMode {
         case .adaptive:
-            let activeBytes = ifRes.deltaUp &+ ifRes.deltaDown
+            let activeBytes = ifRes.liveUp &+ ifRes.liveDown
             if isUIVisible {
                 targetFlowInterval = activeBytes >= 2_048 ? 2.0 : 5.0
             } else {
@@ -618,7 +600,7 @@ final class TrafficCollector: @unchecked Sendable {
             }
         }
 
-        let activeBytesNow = ifRes.deltaUp &+ ifRes.deltaDown
+        let activeBytesNow = ifRes.liveUp &+ ifRes.liveDown
         if activeBytesNow >= 2_048 {
             lastActiveTrafficAt = ifRes.now
         } else if ifRes.now.timeIntervalSince(lastActiveTrafficAt) >= 30.0 {
@@ -897,10 +879,30 @@ final class TrafficCollector: @unchecked Sendable {
         }
     }
 
+    /// 首读和后续复核发现的停机差额使用同一个启动时间和位置，不挤占当前流量分配额度。
+    private func recordStartupGapLocked(up: UInt64, down: UInt64) {
+        guard up > 0 || down > 0 else { return }
+        if startupLocationID == "loc_unattributed_gap" {
+            _ = db.registerOrTouchLocation(DetectedNetworkLocation(
+                locationId: startupLocationID, suggestedName: "停机期间网卡续算",
+                ssid: "", gatewayIP: "", gatewayMAC: "",
+                interfaceName: currentLocation.interfaceName, isHotspotLikely: true
+            ))
+        }
+        let minute = Database.MinuteLocKey(ts: TimeBucket.startOfMinute(startupDate), locationId: startupLocationID)
+        let hour = Database.HourLocKey(hourTs: TimeBucket.startOfHour(startupDate), locationId: startupLocationID)
+        let bucket = TrafficBucket(totalUp: up, totalDown: down)
+        pendingMinutes[minute, default: TrafficBucket()].add(bucket)
+        pendingHours[hour, default: TrafficBucket()].add(bucket)
+        pendingTodayHoursDirty = true
+    }
+
     private func recordInterfaceDeltaLocked(_ res: InterfaceSampleResult) {
-        guard res.deltaUp > 0 || res.deltaDown > 0 else { return }
-        windowIfUpBudget &+= res.deltaUp
-        windowIfDownBudget &+= res.deltaDown
+        recordStartupGapLocked(up: res.startupGap.obytes, down: res.startupGap.ibytes)
+        let up = res.liveUp, down = res.liveDown
+        guard up > 0 || down > 0 else { return }
+        windowIfUpBudget &+= up
+        windowIfDownBudget &+= down
 
         let locId = currentLocation.locationId
         let minKey = Database.MinuteLocKey(ts: TimeBucket.startOfMinute(res.now), locationId: locId)
@@ -908,12 +910,12 @@ final class TrafficCollector: @unchecked Sendable {
         if let lastIdx = windowSliceShares.indices.last,
            windowSliceShares[lastIdx].minKey == minKey,
            windowSliceShares[lastIdx].hrKey == hrKey {
-            windowSliceShares[lastIdx].up &+= res.deltaUp
-            windowSliceShares[lastIdx].down &+= res.deltaDown
+            windowSliceShares[lastIdx].up &+= up
+            windowSliceShares[lastIdx].down &+= down
         } else {
-            windowSliceShares.append(WindowBudgetSlice(minKey: minKey, hrKey: hrKey, up: res.deltaUp, down: res.deltaDown))
+            windowSliceShares.append(WindowBudgetSlice(minKey: minKey, hrKey: hrKey, up: up, down: down))
         }
-        let b = TrafficBucket(totalUp: res.deltaUp, totalDown: res.deltaDown)
+        let b = TrafficBucket(totalUp: up, totalDown: down)
         pendingMinutes[minKey, default: TrafficBucket()].add(b)
         pendingHours[hrKey, default: TrafficBucket()].add(b)
         pendingTodayHoursDirty = true
