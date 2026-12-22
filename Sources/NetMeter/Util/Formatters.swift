@@ -282,10 +282,12 @@ enum Fmt {
     }
 
     /// Wi‑Fi SSID 隐私打码辅助（如 "HomeWiFi_5G" -> "Ho•••5G"）
-    static func maskSSID(_ ssid: String, masked: Bool) -> String {
-        guard masked else { return ssid }
+    static func maskSSID(_ ssid: String, masked: Bool, preservePlaceholders: Bool = true) -> String {
+        guard masked, !ssid.isEmpty else { return ssid }
         let trimmed = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "—", trimmed != "Wi-Fi", trimmed != "Wi‑Fi", !trimmed.contains("未连接") else {
+        // 导出时即使名称恰好包含“未连接”等界面占位文案，也按真实 SSID 处理。
+        if preservePlaceholders && (trimmed.isEmpty || trimmed == "—" || trimmed == "Wi-Fi"
+            || trimmed == "Wi‑Fi" || trimmed.contains("未连接")) {
             return ssid
         }
         if trimmed.count <= 2 { return "•••" }
