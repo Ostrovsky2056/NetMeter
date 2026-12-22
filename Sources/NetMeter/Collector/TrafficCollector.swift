@@ -31,12 +31,24 @@ struct CollectorLiveSnapshot: Sendable {
     let ongoingEvent: UploadEventRecord?
     let activeConnections: [ActiveConnection]
     let liveProxiedClientRates: [LiveProcessRateItem]
+    var sampledProcessRates: LiveProcessRates? = nil
     let discoveredProxyPorts: [Int]
     let nettopAvailable: Bool
     let networkSummary: NetworkSummary
     let cumulative64: [String: IfStat]
     let bootTime: Int
     let sinceDate: Date
+    // 采集器本次运行确认的增量，不受网卡累计值补齐高位或重新连接的影响。
+    var sampledTraffic: IfStat? = nil
+
+    var processRates: LiveProcessRates {
+        if let sampledProcessRates { return sampledProcessRates }
+        guard !activeConnections.isEmpty || !liveProxiedClientRates.isEmpty else { return .empty }
+        return LiveProcessRates(
+            connections: activeConnections, proxied: liveProxiedClientRates,
+            wanUp: wanUpRate, wanDown: wanDownRate
+        )
+    }
 }
 
 /// 后台采集协调器（v3：集成位置识别 A7、无人值守检测 A3、去向聚合 A4、上传突发事件检测 A2 与代理流量归因）
@@ -80,6 +92,7 @@ final class TrafficCollector: @unchecked Sendable {
 
     private var windowIfUpBudget: UInt64 = 0
     private var windowIfDownBudget: UInt64 = 0
+    private var sampledTraffic = IfStat(ibytes: 0, obytes: 0)
     private var windowSliceShares: [WindowBudgetSlice] = []
     private var recentProxyClientSlices: [(ts: Date, clients: [String: ProxyClientSampleDelta])] = []
 
@@ -904,6 +917,8 @@ final class TrafficCollector: @unchecked Sendable {
         pendingMinutes[minKey, default: TrafficBucket()].add(b)
         pendingHours[hrKey, default: TrafficBucket()].add(b)
         pendingTodayHoursDirty = true
+        sampledTraffic.obytes &+= res.liveUp
+        sampledTraffic.ibytes &+= res.liveDown
     }
 
     private func recordFlowDeltaLocked(
@@ -1617,7 +1632,8 @@ final class TrafficCollector: @unchecked Sendable {
             networkSummary: cachedNetwork,
             cumulative64: interfaceSampler.cumulative64,
             bootTime: interfaceSampler.bootTime,
-            sinceDate: sinceDate
+            sinceDate: sinceDate,
+            sampledTraffic: sampledTraffic
         )
         onSnapshot?(snap, didFlush)
     }
