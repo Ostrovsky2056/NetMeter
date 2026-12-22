@@ -1242,19 +1242,27 @@ private func runCoreRegressionSuite() async {
 
         // 28. 本地 AI 用量与 5 小时窗口统计回归断言（Claude JSONL 去重 / Codex 解析 / 缓存命中率 / 5h 窗口倒计时）
         let isoNow = ISO8601DateFormatter()
-        let fixedNow = isoNow.date(from: "2026-12-14T13:30:00Z")!
+        // 用量按本地自然日和整点统计。固定本地 12:15、12:20 请求和 13:30 观测时刻，
+        // 避免固定 UTC 时间在部分时区跨日，或让 5 小时窗口恰好只剩 3 小时。
+        let localNoon = Calendar(identifier: .gregorian).date(
+            from: DateComponents(year: 2026, month: 12, day: 14, hour: 12)
+        )!
+        func usageTimestamp(_ minutes: Int, _ seconds: Int = 0) -> String {
+            isoNow.string(from: localNoon.addingTimeInterval(TimeInterval(minutes * 60 + seconds)))
+        }
+        let fixedNow = localNoon.addingTimeInterval(90 * 60)
         let claudeSample = """
-        {"timestamp":"2026-12-14T12:15:00Z","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
-        {"timestamp":"2026-12-14T12:15:01Z","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
+        {"timestamp":"\(usageTimestamp(15))","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
+        {"timestamp":"\(usageTimestamp(15, 1))","cwd":"/Users/sue/Developer/NetMeter","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-4-5-20250929","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":200,"cache_read_input_tokens":8000}}}
         """
         let claudeRecs = AIUsageTelemetryService.parseClaudeJSONLText(claudeSample, fallbackProjectAlias: "fallback")
         expect(claudeRecs.count == 2 && claudeRecs[0].dedupeKey == claudeRecs[1].dedupeKey, "Duplicate Claude requestId+msgId must produce identical dedupeKey")
         expect(claudeRecs[0].projectAlias == "NetMeter" && !claudeRecs[0].projectAlias.contains("Users"), "Project alias must only keep folder basename")
 
         let codexSample = """
-        {"timestamp":"2026-12-14T12:20:00Z","type":"session_meta","payload":{"cwd":"/Users/sue/Developer/BlogSite"}}
-        {"timestamp":"2026-12-14T12:20:01Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}
-        {"timestamp":"2026-12-14T12:20:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600}}}}
+        {"timestamp":"\(usageTimestamp(20))","type":"session_meta","payload":{"cwd":"/Users/sue/Developer/BlogSite"}}
+        {"timestamp":"\(usageTimestamp(20, 1))","type":"turn_context","payload":{"model":"gpt-5-codex"}}
+        {"timestamp":"\(usageTimestamp(20, 5))","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":600}}}}
         """
         let codexRecs = AIUsageTelemetryService.parseCodexJSONLText(codexSample, sessionFallbackId: "s1")
         expect(codexRecs.count == 1 && codexRecs[0].projectAlias == "BlogSite" && codexRecs[0].cacheReadTokens == 4000 && codexRecs[0].inputTokens == 1000, "Codex parser must split cached_input_tokens cleanly (got \(codexRecs))")
