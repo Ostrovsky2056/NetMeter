@@ -1213,10 +1213,11 @@ final class AppState: ObservableObject {
 
     // MARK: - 单次网络连接会话流量计 & 手机热点防偷跑辅助
 
-    private static func sumCumulative64(_ map: [String: IfStat]) -> (up: UInt64, down: UInt64) {
+    private static func sessionCounters(_ snap: CollectorLiveSnapshot) -> (up: UInt64, down: UInt64) {
+        if let sampled = snap.sampledTraffic { return (sampled.obytes, sampled.ibytes) }
         var u: UInt64 = 0
         var d: UInt64 = 0
-        for (iface, st) in map where Counters.isCounted(iface) {
+        for (iface, st) in snap.cumulative64 where Counters.isCounted(iface) {
             u &+= st.obytes
             d &+= st.ibytes
         }
@@ -1240,7 +1241,7 @@ final class AppState: ObservableObject {
             isHotspotActive = hotspotDetected
         }
 
-        let cum = Self.sumCumulative64(snap.cumulative64)
+        let cum = Self.sessionCounters(snap)
         if loc.locationId != "loc_offline" && loc.locationId != sessionLocationId {
             sessionLocationId = loc.locationId
             sessionStartedAt = snap.timestamp
@@ -1305,7 +1306,7 @@ final class AppState: ObservableObject {
 
     func resetCurrentSessionMeter() {
         if let snap = latestSnapshot {
-            let cum = Self.sumCumulative64(snap.cumulative64)
+            let cum = Self.sessionCounters(snap)
             sessionBaselineUp = cum.up
             sessionBaselineDown = cum.down
             sessionLastRawUp = cum.up

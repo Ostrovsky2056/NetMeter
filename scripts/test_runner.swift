@@ -65,6 +65,8 @@ private func runCoreRegressionSuite() async {
     let overTotalUp = overMerged.allActive.reduce(UInt64(0)) { $0 + $1.wanUp }
     expect(overTotalUp == 120_000_000, "Over-budget proxy attribution must clamp to core physical wanUp (expected 120M, got \(overTotalUp))")
 
+    LiveProcessRateTests.run()
+
     // 4. Formatter 999.5 Step-up & Month-end Billing Cycle (Day 31)
     let fmtBytesEdge = Fmt.bytes(UInt64(999_600_000))
     expect(!fmtBytesEdge.contains("1000"), "Fmt.bytes(999.6 MB) must step up to 1.00 GB instead of 1000 MB (got \(fmtBytesEdge))")
