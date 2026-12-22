@@ -1082,6 +1082,8 @@ private func runCoreRegressionSuite() async {
         }
     }
 
+    await DashboardAndAlertTests.run()
+
     if failedAssertions == 0 {
         print("✅ All \(passedAssertions) assertions passed!")
     } else {
