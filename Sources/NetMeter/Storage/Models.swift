@@ -217,8 +217,29 @@ enum LocationFilterSelection: Hashable, Equatable, Sendable {
 }
 
 extension NetworkLocationRecord {
+    func exportField(_ field: String, masked: Bool) -> String {
+        guard masked else { return field }
+        var value = field
+        if !ssid.isEmpty {
+            let replacement = Fmt.maskSSID(ssid, masked: true, preservePlaceholders: false)
+            value = value.replacingOccurrences(of: ssid, with: replacement, options: .caseInsensitive)
+        }
+        return Fmt.maskIP(value, masked: true)
+    }
+
+    /// PDF 与 JSON 共用。先替换原始名字里的 SSID，再规范化括号，避免 SSID 本身包含括号时漏掉。
+    func exportDisplayName(masked: Bool, canonical: Bool = false) -> String {
+        var value = exportField(name, masked: masked)
+        if masked && gatewayMAC.count >= 5 {
+            value = value.replacingOccurrences(of: String(gatewayMAC.suffix(5)), with: "••:••", options: .caseInsensitive)
+        }
+        return canonical ? Self.canonicalName(value) : value
+    }
+
     /// 统一全角/半角括号与空白，用于合并同一网络因网关 ARP/SSID 授权先后产生的同名重复记录
-    var canonicalDisplayName: String {
+    var canonicalDisplayName: String { Self.canonicalName(name) }
+
+    private static func canonicalName(_ name: String) -> String {
         name.replacingOccurrences(of: "（", with: "(")
             .replacingOccurrences(of: "）", with: ")")
             .replacingOccurrences(of: " (", with: "(")
