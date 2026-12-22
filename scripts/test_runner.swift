@@ -1408,6 +1408,8 @@ private func runCoreRegressionSuite() async {
         expect(universalSnap.totalToolCalls == 4 && universalSnap.totalEditedLines == 6 && universalSnap.totalEditEvents == 2, "Universal tool activity and code output totals must match across all agents")
     }
 
+    await DashboardAndAlertTests.run()
+
     if failedAssertions == 0 {
         print("✅ All \(passedAssertions) assertions passed!")
     } else {
