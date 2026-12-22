@@ -653,6 +653,12 @@ final class AlertManager {
         body: String,
         completion: (@MainActor @Sendable (Bool) -> Void)?
     ) {
+        NetworkActivityLogStore.shared.record(
+            category: .notification,
+            severity: .notice,
+            title: title,
+            detail: body
+        )
         guard canUseUserNotifications else {
             completion?(false)
             return

@@ -14,17 +14,15 @@ struct SettingsPageView: View {
     }
 
     enum Category: String, CaseIterable, Identifiable {
-        case all = "全部设置"
         case general = "通用与外观"
-        case detection = "提醒与检测"
-        case billing = "账单配额"
-        case network = "网络与局域网"
-        case data = "报告与数据"
+        case detectionAndBilling = "提醒与配额"
+        case network = "网络位置"
+        case data = "数据与危险区"
         case about = "关于"
         var id: String { rawValue }
     }
 
-    @State private var selectedCategory: Category = .all
+    @State private var selectedCategory: Category = .general
     @State private var launchAtLogin: Bool = LoginItemManager.isEnabled
 
     // 配额与手动路由器对账文本状态
@@ -98,20 +96,23 @@ struct SettingsPageView: View {
                         .background(bannerColor.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
                     }
 
-                    if shouldShow(.general) {
+                    switch selectedCategory {
+                    case .general:
                         istatCustomizationCard
                         generalAndHotKeyCard
-                    }
-                    if shouldShow(.detection) { detectionAndNotificationsCard }
-                    if shouldShow(.billing) { billingCard }
-                    if shouldShow(.network) {
+                    case .detectionAndBilling:
+                        billingCard
+                        detectionAndNotificationsCard
+                    case .network:
                         locationsCard
-                        routerReconcileCard
-                        lanDiscoveryCard
                         networkCIDRCard
+                        lanToolRedirectBanner
+                        routerReconcileCard
+                    case .data:
+                        dataAndReportCard
+                    case .about:
+                        aboutCard
                     }
-                    if shouldShow(.data) { dataAndReportCard }
-                    if shouldShow(.about) { aboutCard }
                 }
                 .padding(DS.Space.md)
             }
@@ -154,8 +155,30 @@ struct SettingsPageView: View {
         }
     }
 
-    private func shouldShow(_ cat: Category) -> Bool {
-        selectedCategory == .all || selectedCategory == cat
+    private var lanToolRedirectBanner: some View {
+        DSCard(padding: DS.Space.md) {
+            HStack(spacing: DS.Space.sm) {
+                Image(systemName: "desktopcomputer.and.macbook")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.Colors.download)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("局域网同网设备发现与远程开机 (WoL)")
+                        .font(DS.Typography.bodyMedium)
+                    Text("已整合至「工具箱 → 局域网/WoL」，支持 ARP/Bonjour 扫描、端口探活与设备收藏。")
+                        .font(DS.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("前往工具箱 →") {
+                    appState.requestedToolboxTab = .lanWoL
+                    appState.selectedDashboardSection = .toolbox
+                }
+                .buttonStyle(.aurora)
+                .controlSize(.small)
+                .fixedSize()
+                .dsPointingHand()
+            }
+        }
     }
 
     private var categorySubbar: some View {
@@ -163,7 +186,13 @@ struct SettingsPageView: View {
             HStack(spacing: 6) {
                 ForEach(Category.allCases) { c in
                     DSFilterPill(title: c.rawValue, isSelected: selectedCategory == c) {
-                        selectedCategory = c
+                        if DS.Motion.shouldReduceMotion {
+                            selectedCategory = c
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                selectedCategory = c
+                            }
+                        }
                     }
                     .focusEffectDisabled()
                 }
@@ -171,13 +200,6 @@ struct SettingsPageView: View {
             .padding(.horizontal, DS.Space.md)
         }
         .frame(height: 40)
-        .mask(
-            HStack(spacing: 0) {
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 24)
-            }
-        )
     }
 
     // MARK: - 0. 菜单栏与弹窗定制
@@ -1299,14 +1321,42 @@ struct SettingsPageView: View {
                             NSWorkspace.shared.activateFileViewerSelecting([Database.dbURL])
                         }
                     }
+                    .buttonStyle(.aurora)
+                    .controlSize(.small)
+                }
 
+                Divider().opacity(0.5)
+
+                // 独立危险操作区域
+                HStack(spacing: DS.Space.sm) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DS.Colors.statusAnomaly)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("危险区域 · 清除所有历史流量数据")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(DS.Colors.statusAnomaly)
+                        Text("永久清空分钟级、小时级、应用、去向及事件记录（保留网络位置与自定义网段），此操作不可恢复。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
                     Button(role: .destructive) {
                         showResetConfirm = true
                     } label: {
                         Label("清除所有数据…", systemImage: "trash")
                             .foregroundStyle(DS.Colors.statusAnomaly)
                     }
+                    .buttonStyle(.aurora)
+                    .controlSize(.small)
+                    .fixedSize()
                 }
+                .padding(10)
+                .background(DS.Colors.statusAnomaly.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous)
+                        .strokeBorder(DS.Colors.statusAnomaly.opacity(0.30), lineWidth: 0.85)
+                )
             }
         }
     }

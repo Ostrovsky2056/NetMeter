@@ -22,10 +22,11 @@ struct DSVisualEffectView: NSViewRepresentable {
     }
 }
 
-/// 统一美化 SwiftUI Table 在深色微极光模式下的选中行样式（彻底消除 macOS 默认浑浊暖灰选中条，改用与侧边栏一致的透蓝圆角选中胶囊）
+/// 统一美化 SwiftUI Table 在深色微极光模式下的选中行样式与数值列表头对齐（彻底消除 macOS 默认失焦深灰选中条，改用与侧边栏一致的透蓝圆角选中胶囊）
 private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresentable {
     let selectionKey: SelectionKey
     let isDark: Bool
+    var trailingHeaderTitles: Set<String> = ["公网 ↑", "公网 ↓", "空闲 ↑", "局域网", "实时速率", "连接累计", "累计流量", "最近活跃"]
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -39,22 +40,38 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
 
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.isDark = isDark
+        context.coordinator.trailingHeaderTitles = trailingHeaderTitles
+        let apply: @MainActor () -> Void = { [weak coordinator = context.coordinator, weak anchor = nsView] in
+            guard let coordinator, let anchor, anchor.window != nil else { return }
+            coordinator.attachIfNeeded(from: anchor)
+            coordinator.applyHeaderAlignment()
+            coordinator.applyRowSelectionStyles()
+        }
         DispatchQueue.main.async {
-            context.coordinator.attachIfNeeded(from: nsView)
-            context.coordinator.applyRowSelectionStyles()
+            MainActor.assumeIsolated { apply() }
+        }
+        // SwiftUI Table 首次挂载或切换页面后，底层 NSTableView 会在 1~2 帧后异步同步初始 selection 与行视图；做两次轻量幂等补刷确保首行不会闪现系统失焦深灰
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            MainActor.assumeIsolated { apply() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            MainActor.assumeIsolated { apply() }
         }
     }
 
     @MainActor
     final class Coordinator {
         var isDark: Bool = true
+        var trailingHeaderTitles: Set<String> = []
         private weak var tableView: NSTableView?
         private var selectionObserver: NSObjectProtocol?
         private var scrollObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
 
         deinit {
             if let obs = selectionObserver { NotificationCenter.default.removeObserver(obs) }
             if let obs = scrollObserver { NotificationCenter.default.removeObserver(obs) }
+            if let obs = frameObserver { NotificationCenter.default.removeObserver(obs) }
         }
 
         func attachIfNeeded(from anchor: NSView) {
@@ -63,9 +80,12 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
             }
             guard let found = findEnclosingOrSiblingTableView(from: anchor) else { return }
             tableView = found
+            found.selectionHighlightStyle = isDark ? .none : .regular
+            found.postsFrameChangedNotifications = true
 
             if let obs = selectionObserver { NotificationCenter.default.removeObserver(obs) }
             if let obs = scrollObserver { NotificationCenter.default.removeObserver(obs) }
+            if let obs = frameObserver { NotificationCenter.default.removeObserver(obs) }
 
             selectionObserver = NotificationCenter.default.addObserver(
                 forName: NSTableView.selectionDidChangeNotification,
@@ -73,6 +93,19 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.applyRowSelectionStyles()
+                    try? await Task.sleep(nanoseconds: 40_000_000)
+                    self?.applyRowSelectionStyles()
+                }
+            }
+
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: found,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.applyHeaderAlignment()
                     self?.applyRowSelectionStyles()
                 }
             }
@@ -91,6 +124,22 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
             }
         }
 
+        func applyHeaderAlignment() {
+            guard let tv = tableView, !trailingHeaderTitles.isEmpty else { return }
+            var changed = false
+            for col in tv.tableColumns {
+                let title = col.headerCell.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let want: NSTextAlignment = trailingHeaderTitles.contains(title) ? .right : .left
+                if col.headerCell.alignment != want {
+                    col.headerCell.alignment = want
+                    changed = true
+                }
+            }
+            if changed {
+                tv.headerView?.needsDisplay = true
+            }
+        }
+
         func applyRowSelectionStyles() {
             guard let tv = tableView else { return }
             if isDark {
@@ -100,6 +149,13 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
                 let fillCG = NSColor(srgbRed: 0.36, green: 0.58, blue: 0.98, alpha: 0.22).cgColor
                 let borderCG = NSColor(srgbRed: 0.36, green: 0.58, blue: 0.98, alpha: 0.42).cgColor
                 tv.enumerateAvailableRowViews { rowView, row in
+                    if rowView.selectionHighlightStyle != .none {
+                        rowView.selectionHighlightStyle = .none
+                    }
+                    // macOS 14+ .inset Table 会在 NSTableRowView 内部插入系统 NSVisualEffectView 绘制失焦深灰选中条，必须隐藏否则会盖住自定义背景
+                    for sub in rowView.subviews where sub is NSVisualEffectView {
+                        sub.isHidden = true
+                    }
                     rowView.wantsLayer = true
                     guard let layer = rowView.layer else { return }
                     if tv.isRowSelected(row) {
@@ -119,6 +175,12 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
                     tv.selectionHighlightStyle = .regular
                 }
                 tv.enumerateAvailableRowViews { rowView, _ in
+                    if rowView.selectionHighlightStyle != .regular {
+                        rowView.selectionHighlightStyle = .regular
+                    }
+                    for sub in rowView.subviews where sub is NSVisualEffectView {
+                        sub.isHidden = false
+                    }
                     rowView.layer?.backgroundColor = nil
                     rowView.layer?.borderWidth = 0
                     rowView.layer?.borderColor = nil
@@ -127,23 +189,58 @@ private struct DSAuroraTableStyleBridge<SelectionKey: Equatable>: NSViewRepresen
         }
 
         private func findEnclosingOrSiblingTableView(from view: NSView) -> NSTableView? {
-            var current: NSView? = view
-            for _ in 0..<6 {
-                guard let node = current else { break }
-                if let tv = findTableView(in: node) {
-                    return tv
+            guard let window = view.window, let contentRoot = window.contentView else {
+                var current: NSView? = view
+                for _ in 0..<8 {
+                    guard let node = current else { break }
+                    if let tv = findFirstDataTableView(in: node) {
+                        return tv
+                    }
+                    current = node.superview
                 }
-                current = node.superview
+                return nil
+            }
+            let anchorFrameInWindow = view.convert(view.bounds, to: nil)
+            var candidates: [NSTableView] = []
+            collectDataTableViews(in: contentRoot, into: &candidates)
+            guard !candidates.isEmpty else { return nil }
+
+            // 找出与当前 SwiftUI Table 桥接视图在窗口坐标中交集面积最大的非 NSOutlineView NSTableView（绝不误抓左侧边栏 OutlineView）
+            var bestTV: NSTableView?
+            var bestArea: CGFloat = -1
+            for tv in candidates {
+                let tvFrame = tv.enclosingScrollView?.convert(tv.enclosingScrollView?.bounds ?? .zero, to: nil)
+                    ?? tv.convert(tv.bounds, to: nil)
+                let inter = anchorFrameInWindow.intersection(tvFrame)
+                let area = inter.isNull ? 0 : (inter.width * inter.height)
+                if area > bestArea {
+                    bestArea = area
+                    bestTV = tv
+                }
+            }
+            if bestArea > 0, let bestTV {
+                return bestTV
+            }
+            return candidates.first
+        }
+
+        private func findFirstDataTableView(in root: NSView) -> NSTableView? {
+            // 注意：macOS SwiftUI Table 底层实际使用 SwiftUIOutlineView（NSOutlineView 子类），绝不能排除 NSOutlineView！
+            if let tv = root as? NSTableView { return tv }
+            for sub in root.subviews {
+                if let tv = findFirstDataTableView(in: sub) { return tv }
             }
             return nil
         }
 
-        private func findTableView(in root: NSView) -> NSTableView? {
-            if let tv = root as? NSTableView { return tv }
-            for sub in root.subviews {
-                if let tv = findTableView(in: sub) { return tv }
+        private func collectDataTableViews(in root: NSView, into out: inout [NSTableView]) {
+            if let tv = root as? NSTableView {
+                out.append(tv)
+                return
             }
-            return nil
+            for sub in root.subviews {
+                collectDataTableViews(in: sub, into: &out)
+            }
         }
     }
 }
@@ -1500,20 +1597,22 @@ struct DSInstantTooltipHost<Content: View>: View {
     }
 
     fileprivate static func measureBubble(text: String, maxBubbleW: CGFloat) -> (pillW: CGFloat, pillH: CGFloat, isMultiline: Bool) {
-        let maxTextW = max(84.0, maxBubbleW - 20.0)
+        let maxTextW = max(84.0, maxBubbleW - 22.0)
         let nsFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2.0
+        para.lineSpacing = 2.5
+        para.lineBreakMode = .byWordWrapping
         let attrs: [NSAttributedString.Key: Any] = [.font: nsFont, .paragraphStyle: para]
+        let hasExplicitNewline = text.contains("\n")
         let singleLineW = ceil((text as NSString).size(withAttributes: [.font: nsFont]).width)
-        let isMultiline = singleLineW > maxTextW
+        let isMultiline = hasExplicitNewline || singleLineW > maxTextW
         let measuredRect = (text as NSString).boundingRect(
-            with: NSSize(width: maxTextW, height: 480),
+            with: NSSize(width: maxTextW, height: 600),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
-        let pillW = isMultiline ? min(maxBubbleW, ceil(measuredRect.width) + 20.0) : min(maxBubbleW, singleLineW + 18.0)
-        let pillH: CGFloat = isMultiline ? max(26.0, ceil(measuredRect.height) + 12.0) : 24.0
+        let pillW = isMultiline ? min(maxBubbleW, ceil(measuredRect.width) + 24.0) : min(maxBubbleW, singleLineW + 20.0)
+        let pillH: CGFloat = isMultiline ? max(28.0, ceil(measuredRect.height) + 16.0) : 24.0
         return (pillW, pillH, isMultiline)
     }
 
@@ -1540,7 +1639,7 @@ private struct DSTooltipOverlayBubbleLayer: View {
             GeometryReader { geo in
                 let containerW = max(120, geo.size.width)
                 let containerH = max(80, geo.size.height)
-                let maxBubbleW = min(320.0, containerW - 16.0)
+                let maxBubbleW = min(420.0, containerW - 16.0)
                 let m = DSInstantTooltipHost<EmptyView>.measureBubble(text: item.text, maxBubbleW: maxBubbleW)
                 let pillW = m.pillW
                 let pillH = m.pillH
@@ -1563,13 +1662,13 @@ private struct DSTooltipOverlayBubbleLayer: View {
                 Text(verbatim: item.text)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.primary)
-                    .lineSpacing(2)
-                    .lineLimit(isMultiline ? 8 : 1)
+                    .lineSpacing(2.5)
+                    .lineLimit(isMultiline ? nil : 1)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, isMultiline ? 10 : 9)
-                    .padding(.vertical, isMultiline ? 6 : 0)
-                    .frame(width: pillW, height: pillH, alignment: isMultiline ? .leading : .center)
+                    .padding(.horizontal, isMultiline ? 11 : 10)
+                    .padding(.vertical, isMultiline ? 7 : 0)
+                    .frame(minWidth: pillW, maxWidth: pillW, minHeight: pillH, alignment: isMultiline ? .leading : .center)
                     .background {
                         ZStack {
                             RoundedRectangle(cornerRadius: isMultiline ? 8 : 6, style: .continuous)
@@ -1676,13 +1775,12 @@ extension View {
     }
 }
 
-/// 统一专业指标解释小问号标签（悬停或点击弹出通俗解释：「这是什么 + 异常会影响什么」，0.0pt 布局抖动，支持键盘/无障碍访问）
+/// 统一专业指标解释小问号标签（仅保留单一悬停提示浮层，杜绝点击 popover 与悬停 tooltip 双层重叠）
 struct DSInfoHint: View {
     let text: String
     let id: String
     var preferredEdge: DSTooltipPreferredEdge = .top
     @State private var isHovered: Bool = false
-    @State private var isPopoverShown: Bool = false
 
     init(_ text: String, id: String, preferredEdge: DSTooltipPreferredEdge = .top) {
         self.text = text
@@ -1697,34 +1795,20 @@ struct DSInfoHint: View {
     }
 
     var body: some View {
-        Button {
-            isPopoverShown.toggle()
-        } label: {
-            Image(systemName: "questionmark.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle((isHovered || isPopoverShown) ? DS.Colors.download : Color.secondary.opacity(0.68))
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .dsPointingHand()
-        .focusEffectDisabled()
-        .accessibilityLabel("指标说明")
-        .accessibilityValue(text)
-        .popover(isPresented: $isPopoverShown, arrowEdge: preferredEdge == .bottom ? .bottom : .top) {
-            Text(verbatim: text)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.primary)
-                .lineSpacing(2.5)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(DS.Space.sm)
-                .frame(width: 280, alignment: .leading)
-        }
-        .onHover { hovering in
-            if hovering && DSScrollActivityMonitor.shared.isLiveScrolling { return }
-            if isHovered != hovering { isHovered = hovering }
-        }
-        .dsTooltip(text, id: id, preferredEdge: preferredEdge)
+        Image(systemName: "questionmark.circle")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(isHovered ? DS.Colors.download : Color.secondary.opacity(0.68))
+            .scaleEffect(isHovered ? 1.08 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: isHovered)
+            .frame(width: 18, height: 18)
+            .contentShape(Rectangle())
+            .accessibilityLabel("指标说明")
+            .accessibilityValue(text)
+            .onHover { hovering in
+                if hovering && DSScrollActivityMonitor.shared.isLiveScrolling { return }
+                if isHovered != hovering { isHovered = hovering }
+            }
+            .dsTooltip(text, id: id, preferredEdge: preferredEdge)
     }
 }
 

@@ -1,10 +1,83 @@
 import Darwin
 import Foundation
 
+enum SpeedTestNodeOption: String, CaseIterable, Identifiable, Sendable {
+    // 国内直连测速节点（绕过代理直连物理网卡）
+    case directAppleCN = "direct_apple_cn"
+    case directUSTC = "direct_ustc"
+    case directAppleSequential = "direct_apple_seq"
+    // 海外/代理出口测速节点（经当前系统代理/TUN 出口）
+    case proxyCloudflare = "proxy_cloudflare"
+    case proxyAppleGlobal = "proxy_apple_global"
+    case proxyAppleSequential = "proxy_apple_seq"
+
+    var id: String { rawValue }
+
+    var isDirectModeNode: Bool {
+        switch self {
+        case .directAppleCN, .directUSTC, .directAppleSequential: return true
+        case .proxyCloudflare, .proxyAppleGlobal, .proxyAppleSequential: return false
+        }
+    }
+
+    static func options(bypassProxyDirect: Bool) -> [SpeedTestNodeOption] {
+        bypassProxyDirect
+            ? [.directAppleCN, .directUSTC, .directAppleSequential]
+            : [.proxyCloudflare, .proxyAppleGlobal, .proxyAppleSequential]
+    }
+
+    static func defaultOption(bypassProxyDirect: Bool) -> SpeedTestNodeOption {
+        bypassProxyDirect ? .directAppleCN : .proxyCloudflare
+    }
+
+    var title: String {
+        switch self {
+        case .directAppleCN: return "Apple 中国边缘（直连 · 含 RPM）"
+        case .directUSTC: return "中科大国内节点（直连宽带）"
+        case .directAppleSequential: return "Apple 中国边缘（直连峰值）"
+        case .proxyCloudflare: return "Cloudflare 全球边缘（代理优选）"
+        case .proxyAppleGlobal: return "Apple 海外边缘（代理 · 含 RPM）"
+        case .proxyAppleSequential: return "Apple 海外边缘（代理峰值）"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .directAppleCN: return "国内 · Apple 自动"
+        case .directUSTC: return "国内 · 中科大"
+        case .directAppleSequential: return "国内 · Apple 峰值"
+        case .proxyCloudflare: return "代理 · Cloudflare"
+        case .proxyAppleGlobal: return "代理 · Apple 自动"
+        case .proxyAppleSequential: return "代理 · Apple 峰值"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .directAppleCN: return "绑定物理网卡直连国内 Apple CDN，测真实宽带与 RPM"
+        case .directUSTC: return "test.ustc.edu.cn 国内直连下行与延迟测速"
+        case .directAppleSequential: return "直连上下行独立顺序测量真实单向宽带峰值"
+        case .proxyCloudflare: return "speed.cloudflare.com 实测代理链路上下行与延迟"
+        case .proxyAppleGlobal: return "经代理出口走 Apple 边缘节点测吞吐与 RPM"
+        case .proxyAppleSequential: return "经代理出口上下行独立顺序测量单向峰值"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .directAppleCN, .proxyAppleGlobal: return "apple.logo"
+        case .directUSTC: return "network"
+        case .directAppleSequential, .proxyAppleSequential: return "arrow.up.arrow.down.circle"
+        case .proxyCloudflare: return "cloud.bolt"
+        }
+    }
+}
+
 struct SpeedTestResult: Equatable, Sendable {
     let timestamp: Date
     let interfaceName: String
     let bypassProxyDirect: Bool
+    let nodeOption: SpeedTestNodeOption
     let testEndpoint: String
     let downloadMbps: Double
     let uploadMbps: Double
@@ -18,17 +91,25 @@ struct SpeedTestResult: Equatable, Sendable {
     var uploadBytesPerSec: Double { uploadMbps * 1_000_000.0 / 8.0 }
 }
 
-/// 基于 macOS 原生 `/usr/bin/networkQuality -c` 的零依赖带宽与 Bufferbloat（RPM 负载响应度）体检服务
+/// 支持 Apple 原生 `networkQuality`（自动并发 / 顺序峰值）与 Cloudflare 全球边缘测速的带宽体检服务
 @MainActor
 final class SpeedTestService: ObservableObject {
     @Published private(set) var isRunning: Bool = false
     @Published private(set) var progressFraction: Double = 0
     @Published private(set) var latestResult: SpeedTestResult? = nil
     @Published private(set) var errorMessage: String? = nil
-    @Published var bindPhysicalInterface: Bool = true
+    @Published var bindPhysicalInterface: Bool = true {
+        didSet {
+            if selectedNode.isDirectModeNode != bindPhysicalInterface {
+                selectedNode = SpeedTestNodeOption.defaultOption(bypassProxyDirect: bindPhysicalInterface)
+            }
+        }
+    }
+    @Published var selectedNode: SpeedTestNodeOption = .directAppleCN
 
     private var runningProcess: Process? = nil
     private var runningPID: Int32 = 0
+    private var runningTask: Task<Void, Never>? = nil
     private var progressTimer: Timer? = nil
     private var startedAt: Date = Date()
     private var runGeneration: UInt64 = 0
@@ -43,6 +124,7 @@ final class SpeedTestService: ObservableObject {
         progressFraction = 0.06
         startedAt = Date()
 
+        let node = selectedNode
         let useBound = bindPhysicalInterface && !preferredPhysicalBSD.isEmpty && preferredPhysicalBSD != "—"
         let boundBSD = useBound ? preferredPhysicalBSD : ""
 
@@ -55,9 +137,22 @@ final class SpeedTestService: ObservableObject {
             }
         }
 
+        if node == .proxyCloudflare {
+            startCloudflareTest(gen: gen, boundBSD: boundBSD, bypassDirect: useBound)
+            return
+        }
+
+        if node == .directUSTC {
+            startUSTCDirectTest(gen: gen, boundBSD: boundBSD)
+            return
+        }
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/networkQuality")
         var args = ["-c", "-M", "12"]
+        if node == .directAppleSequential || node == .proxyAppleSequential {
+            args.insert("-s", at: 0)
+        }
         if !boundBSD.isEmpty {
             args += ["-I", boundBSD]
         }
@@ -164,7 +259,7 @@ final class SpeedTestService: ObservableObject {
                     return
                 }
 
-                if exitCode == 0, let parsed = Self.parseJSONResult(data: stdoutData, fallbackBSD: boundBSD, bypassDirect: useBound) {
+                if exitCode == 0, let parsed = Self.parseJSONResult(data: stdoutData, fallbackBSD: boundBSD, bypassDirect: useBound, nodeOption: node) {
                     self.latestResult = parsed
                     self.errorMessage = nil
                     self.progressFraction = 1.0
@@ -181,6 +276,8 @@ final class SpeedTestService: ObservableObject {
     func cancelTest() {
         guard isRunning else { return }
         runGeneration &+= 1
+        runningTask?.cancel()
+        runningTask = nil
         let pid = runningPID > 0 ? runningPID : (runningProcess?.processIdentifier ?? 0)
         if pid > 0 {
             _ = kill(-pid, SIGTERM)
@@ -189,6 +286,201 @@ final class SpeedTestService: ObservableObject {
             proc.terminate()
         }
         cleanupState()
+    }
+
+    private func startCloudflareTest(gen: UInt64, boundBSD: String, bypassDirect: Bool) {
+        runningTask?.cancel()
+        runningTask = Task { [weak self] in
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 14
+            config.timeoutIntervalForResource = 20
+            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            if bypassDirect {
+                config.connectionProxyDictionary = [:]
+            }
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+
+            do {
+                // 1. 延迟采样（3 次取中位数）
+                var rtts: [Double] = []
+                if let pingURL = URL(string: "https://speed.cloudflare.com/__down?bytes=0") {
+                    for _ in 0..<3 {
+                        try Task.checkCancellation()
+                        let t0 = CFAbsoluteTimeGetCurrent()
+                        let (_, resp) = try await session.data(from: pingURL)
+                        if let http = resp as? HTTPURLResponse, (200...399).contains(http.statusCode) {
+                            rtts.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+                        }
+                    }
+                }
+                let sortedRTT = rtts.sorted()
+                let medianRTT = sortedRTT.isEmpty ? nil : sortedRTT[sortedRTT.count / 2]
+
+                // 2. 下行带宽采样（16 MB）
+                try Task.checkCancellation()
+                guard let dlURL = URL(string: "https://speed.cloudflare.com/__down?bytes=16000000") else {
+                    throw URLError(.badURL)
+                }
+                let dlStart = CFAbsoluteTimeGetCurrent()
+                let (dlData, _) = try await session.data(from: dlURL)
+                let dlElapsed = max(0.05, CFAbsoluteTimeGetCurrent() - dlStart)
+                let dlMbps = (Double(dlData.count) * 8.0 / dlElapsed) / 1_000_000.0
+
+                // 3. 上行带宽采样（6 MB）
+                try Task.checkCancellation()
+                guard let ulURL = URL(string: "https://speed.cloudflare.com/__up") else {
+                    throw URLError(.badURL)
+                }
+                var ulReq = URLRequest(url: ulURL)
+                ulReq.httpMethod = "POST"
+                let payload = Data(repeating: 0x5A, count: 6_000_000)
+                let ulStart = CFAbsoluteTimeGetCurrent()
+                _ = try await session.upload(for: ulReq, from: payload)
+                let ulElapsed = max(0.05, CFAbsoluteTimeGetCurrent() - ulStart)
+                let ulMbps = (Double(payload.count) * 8.0 / ulElapsed) / 1_000_000.0
+
+                let estRPM = medianRTT.map { max(60, Int(round(60_000.0 / max(15.0, $0)))) } ?? 0
+                let (grade, level, advice): (String, InsightLevel, String) = {
+                    if let r = medianRTT {
+                        if r < 60 { return ("优秀 · 低延迟", .normal, "Cloudflare 边缘节点延迟极低，出海与日常访问流畅") }
+                        if r < 160 { return ("良好 · 稳定可用", .normal, "Cloudflare 边缘连接稳定，吞吐表现正常") }
+                        if r < 280 { return ("一般 · 延迟偏高", .notice, "跨洲或代理链路延迟较高，建议对比切换更近节点") }
+                        return ("较差 · 延迟明显", .anomaly, "当前到 Cloudflare 节点延迟较高，可检查线路拥塞情况")
+                    }
+                    return ("测试完成", .normal, "已完成 Cloudflare 全球边缘节点上下行带宽测试")
+                }()
+
+                let result = SpeedTestResult(
+                    timestamp: Date(),
+                    interfaceName: boundBSD.isEmpty ? "默认路由" : boundBSD,
+                    bypassProxyDirect: bypassDirect,
+                    nodeOption: .proxyCloudflare,
+                    testEndpoint: "speed.cloudflare.com",
+                    downloadMbps: dlMbps,
+                    uploadMbps: ulMbps,
+                    baseRTTMs: medianRTT,
+                    responsivenessRPM: estRPM,
+                    bufferbloatGrade: grade,
+                    level: level,
+                    adviceText: advice
+                )
+
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.latestResult = result
+                    self.errorMessage = nil
+                    self.progressFraction = 1.0
+                    self.cleanupState()
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.cleanupState()
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.finishWithError("Cloudflare 测速失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func startUSTCDirectTest(gen: UInt64, boundBSD: String) {
+        runningTask?.cancel()
+        runningTask = Task { [weak self] in
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 14
+            config.timeoutIntervalForResource = 20
+            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            config.connectionProxyDictionary = [:]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+
+            do {
+                // 1. 延迟采样（3 次取中位数）
+                var rtts: [Double] = []
+                if let pingURL = URL(string: "https://test.ustc.edu.cn/backend/empty.php") {
+                    for _ in 0..<3 {
+                        try Task.checkCancellation()
+                        let t0 = CFAbsoluteTimeGetCurrent()
+                        let (_, resp) = try await session.data(from: pingURL)
+                        if let http = resp as? HTTPURLResponse, (200...399).contains(http.statusCode) {
+                            rtts.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
+                        }
+                    }
+                }
+                let sortedRTT = rtts.sorted()
+                let medianRTT = sortedRTT.isEmpty ? nil : sortedRTT[sortedRTT.count / 2]
+
+                // 2. 下行带宽采样（16 MB）
+                try Task.checkCancellation()
+                guard let dlURL = URL(string: "https://test.ustc.edu.cn/backend/garbage.php?ckSize=16") else {
+                    throw URLError(.badURL)
+                }
+                let dlStart = CFAbsoluteTimeGetCurrent()
+                let (dlData, _) = try await session.data(from: dlURL)
+                let dlElapsed = max(0.05, CFAbsoluteTimeGetCurrent() - dlStart)
+                let dlMbps = (Double(dlData.count) * 8.0 / dlElapsed) / 1_000_000.0
+
+                // 3. 上行带宽采样（6 MB）
+                try Task.checkCancellation()
+                guard let ulURL = URL(string: "https://test.ustc.edu.cn/backend/empty.php") else {
+                    throw URLError(.badURL)
+                }
+                var ulReq = URLRequest(url: ulURL)
+                ulReq.httpMethod = "POST"
+                let payload = Data(repeating: 0x5A, count: 6_000_000)
+                let ulStart = CFAbsoluteTimeGetCurrent()
+                _ = try await session.upload(for: ulReq, from: payload)
+                let ulElapsed = max(0.05, CFAbsoluteTimeGetCurrent() - ulStart)
+                let ulMbps = (Double(payload.count) * 8.0 / ulElapsed) / 1_000_000.0
+
+                let estRPM = medianRTT.map { max(60, Int(round(60_000.0 / max(15.0, $0)))) } ?? 0
+                let (grade, level, advice): (String, InsightLevel, String) = {
+                    if let r = medianRTT {
+                        if r < 40 { return ("优秀 · 低延迟", .normal, "国内宽带直连延迟极低，日常浏览与语音视频流畅") }
+                        if r < 90 { return ("良好 · 稳定可用", .normal, "国内直连链路稳定，吞吐表现正常") }
+                        return ("一般 · 延迟偏高", .notice, "国内直连延迟略高，可检查路由器负载或 Wi-Fi 信号")
+                    }
+                    return ("测试完成", .normal, "已完成中科大国内直连节点上下行带宽测试")
+                }()
+
+                let result = SpeedTestResult(
+                    timestamp: Date(),
+                    interfaceName: boundBSD.isEmpty ? "物理网卡直连" : boundBSD,
+                    bypassProxyDirect: true,
+                    nodeOption: .directUSTC,
+                    testEndpoint: "test.ustc.edu.cn",
+                    downloadMbps: dlMbps,
+                    uploadMbps: ulMbps,
+                    baseRTTMs: medianRTT,
+                    responsivenessRPM: estRPM,
+                    bufferbloatGrade: grade,
+                    level: level,
+                    adviceText: advice
+                )
+
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.latestResult = result
+                    self.errorMessage = nil
+                    self.progressFraction = 1.0
+                    self.cleanupState()
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.cleanupState()
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self, self.runGeneration == gen else { return }
+                    self.finishWithError("中科大直连测速失败：\(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     private func finishWithError(_ message: String) {
@@ -201,13 +493,15 @@ final class SpeedTestService: ObservableObject {
         progressTimer = nil
         runningProcess = nil
         runningPID = 0
+        runningTask = nil
         isRunning = false
     }
 
     private nonisolated static func parseJSONResult(
         data: Data,
         fallbackBSD: String,
-        bypassDirect: Bool
+        bypassDirect: Bool,
+        nodeOption: SpeedTestNodeOption
     ) -> SpeedTestResult? {
         guard let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -249,6 +543,7 @@ final class SpeedTestService: ObservableObject {
             timestamp: Date(),
             interfaceName: iface,
             bypassProxyDirect: bypassDirect,
+            nodeOption: nodeOption,
             testEndpoint: endpoint.isEmpty ? "mensura.cdn-apple.com" : endpoint,
             downloadMbps: dlMbps,
             uploadMbps: ulMbps,

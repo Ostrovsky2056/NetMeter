@@ -4,12 +4,23 @@ import SwiftUI
 /// A2 上传事件时间线页面：按天分组展示持续突发上传事件卡片，点击查看迷你速率曲线、应用构成与主要目的地
 struct EventsPageView: View {
     @ObservedObject var appState: AppState
+    @ObservedObject private var activityStore = NetworkActivityLogStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dsBandwidthUnit) private var dsBandwidthUnit
 
+    enum EventFeedFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case highUpload = "高上传"
+        case networkChange = "网络变更"
+        case notifications = "通知与护航"
+        var id: String { rawValue }
+    }
+
+    @State private var feedFilter: EventFeedFilter = .all
     @State private var onlyIdleEvents: Bool = false
     @State private var dbEvents: [UploadEventRecord]
     @State private var selectedEventID: Int64? = nil
+    @State private var selectedActivityID: UUID? = nil
     @State private var showInspector: Bool
     @State private var userToggledInspector: Bool = false
     @State private var isLoading: Bool
@@ -84,9 +95,35 @@ struct EventsPageView: View {
         .sorted { $0.startTs > $1.startTs }
     }
 
+    private var filteredActivityEvents: [NetworkActivityEvent] {
+        guard feedFilter != .highUpload else { return [] }
+        let range = activeRangeTimestamps
+        let q = appState.sharedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return activityStore.events.filter { ev in
+            guard ev.timestamp >= range.start && ev.timestamp < range.end else { return false }
+            switch feedFilter {
+            case .all: break
+            case .highUpload: return false
+            case .networkChange: if ev.category != .networkChange { return false }
+            case .notifications: if ev.category == .networkChange { return false }
+            }
+            if !q.isEmpty {
+                return ev.title.lowercased().contains(q)
+                    || ev.detail.lowercased().contains(q)
+                    || ev.category.rawValue.lowercased().contains(q)
+            }
+            return true
+        }
+    }
+
+    private var visibleUploadEvents: [UploadEventRecord] {
+        guard feedFilter == .all || feedFilter == .highUpload else { return [] }
+        return mergedEvents
+    }
+
     private var groupedByDay: [(dayKey: String, dayLabel: String, events: [UploadEventRecord])] {
         var dict: [String: [UploadEventRecord]] = [:]
-        for ev in mergedEvents {
+        for ev in visibleUploadEvents {
             let k = Fmt.dayKeyFormatter.string(from: ev.startDate)
             dict[k, default: []].append(ev)
         }
@@ -103,8 +140,23 @@ struct EventsPageView: View {
     }
 
     private var selectedEvent: UploadEventRecord? {
-        guard let id = selectedEventID else { return mergedEvents.first }
-        return mergedEvents.first(where: { $0.id == id }) ?? mergedEvents.first
+        guard !visibleUploadEvents.isEmpty else { return nil }
+        if selectedActivityID != nil && filteredActivityEvents.contains(where: { $0.id == selectedActivityID }) {
+            return nil
+        }
+        guard let id = selectedEventID else { return visibleUploadEvents.first }
+        return visibleUploadEvents.first(where: { $0.id == id }) ?? visibleUploadEvents.first
+    }
+
+    private var selectedActivity: NetworkActivityEvent? {
+        guard !filteredActivityEvents.isEmpty else { return nil }
+        if let id = selectedActivityID, let hit = filteredActivityEvents.first(where: { $0.id == id }) {
+            return hit
+        }
+        if visibleUploadEvents.isEmpty {
+            return filteredActivityEvents.first
+        }
+        return nil
     }
 
     var body: some View {
@@ -117,7 +169,7 @@ struct EventsPageView: View {
                 }
                 Divider()
 
-                if isLoading && mergedEvents.isEmpty {
+                if isLoading && visibleUploadEvents.isEmpty && filteredActivityEvents.isEmpty {
                     VStack(spacing: DS.Space.sm) {
                         ForEach(0..<4, id: \.self) { _ in
                             DSSkeletonBar(height: 64)
@@ -125,21 +177,22 @@ struct EventsPageView: View {
                     }
                     .padding(DS.Space.lg)
                     .frame(maxHeight: .infinity, alignment: .top)
-                } else if mergedEvents.isEmpty {
-                    let hasActiveFilter = onlyIdleEvents || !appState.sharedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                } else if visibleUploadEvents.isEmpty && filteredActivityEvents.isEmpty {
+                    let hasActiveFilter = onlyIdleEvents || feedFilter != .all || !appState.sharedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     DSEmptyStateView(
                         symbol: hasActiveFilter ? "line.3.horizontal.decrease.circle" : "bolt.horizontal.circle",
-                        title: hasActiveFilter ? "未找到匹配的上传事件" : "暂无持续高上传事件",
+                        title: hasActiveFilter ? "未找到匹配的事件记录" : "暂无网络活动与高上传事件",
                         message: hasActiveFilter
-                            ? "当前筛选或搜索条件下无匹配记录，可清除筛选查看全部事件。"
+                            ? "当前筛选或搜索条件下无匹配记录，可清除筛选查看全部活动时间线。"
                             : String(
-                                format: "当公网上传速率连续 ≥ %.1f Mbps 且持续满 %d 秒时，将自动记录起止时间、主要应用与访问去向。",
+                                format: "将自动记录网络切换、系统通知、AI 护航告警，以及公网上传连续 ≥ %.1f Mbps 且持续满 %d 秒的突发事件。",
                                 appState.settings.eventThresholdMbps,
                                 appState.settings.eventMinDurationSeconds
                             ),
                         actionTitle: hasActiveFilter ? "清除筛选" : "调整记录阈值…",
                         action: {
                             if hasActiveFilter {
+                                feedFilter = .all
                                 onlyIdleEvents = false
                                 appState.sharedSearchText = ""
                             } else {
@@ -151,6 +204,27 @@ struct EventsPageView: View {
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: DS.Space.lg) {
+                            if !filteredActivityEvents.isEmpty {
+                                VStack(alignment: .leading, spacing: DS.Space.sm) {
+                                    HStack(spacing: DS.Space.xs) {
+                                        Circle()
+                                            .fill(DS.Colors.download)
+                                            .frame(width: 7, height: 7)
+                                        Text("网络变化与通知日志")
+                                            .font(DS.Typography.sectionTitle)
+                                        Text(verbatim: "\(filteredActivityEvents.count) 条")
+                                            .font(DS.Typography.secondary)
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                    }
+
+                                    ForEach(filteredActivityEvents) { act in
+                                        activityEventCard(act)
+                                    }
+                                }
+                            }
+
                             ForEach(groupedByDay, id: \.dayKey) { group in
                                 VStack(alignment: .leading, spacing: DS.Space.sm) {
                                     HStack(spacing: DS.Space.xs) {
@@ -159,7 +233,7 @@ struct EventsPageView: View {
                                             .frame(width: 7, height: 7)
                                         Text(verbatim: group.dayLabel)
                                             .font(DS.Typography.sectionTitle)
-                                        Text(verbatim: "\(group.events.count) 次")
+                                        Text(verbatim: "\(group.events.count) 次高上传")
                                             .font(DS.Typography.secondary)
                                             .monospacedDigit()
                                             .foregroundStyle(.secondary)
@@ -195,6 +269,14 @@ struct EventsPageView: View {
                 showInspector = newW >= 1100
             }
         }
+        .onChange(of: feedFilter) { _, newFilter in
+            if newFilter == .highUpload {
+                selectedActivityID = nil
+            } else if newFilter == .networkChange || newFilter == .notifications {
+                selectedEventID = nil
+                selectedActivityID = filteredActivityEvents.first?.id
+            }
+        }
         .onChange(of: appState.sharedTimeRange) { _, _ in reloadEvents(flushFirst: false) }
         .onChange(of: appState.settings.selectedLocationFilterKey) { _, _ in reloadEvents(flushFirst: false) }
         .onChange(of: appState.sharedCustomStart) { _, _ in if appState.sharedTimeRange == .custom { reloadEvents(flushFirst: false) } }
@@ -205,15 +287,26 @@ struct EventsPageView: View {
 
     private var topConditionBar: some View {
         HStack(spacing: DS.Space.sm) {
-            HStack(spacing: 6) {
-                Image(systemName: "waveform.path.ecg")
-                    .foregroundStyle(DS.Colors.upload)
-                    .font(.system(size: 12))
-                Text(String(format: "触发条件：上传 ≥ %.1f Mbps 且持续 ≥ %d 秒", appState.settings.eventThresholdMbps, appState.settings.eventMinDurationSeconds))
-                    .font(DS.Typography.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
+            DSSegmentedControl(
+                selection: $feedFilter,
+                options: EventFeedFilter.allCases.map { DSSegmentedOption($0, $0.rawValue) },
+                height: 26,
+                fontSize: 11,
+                horizontalPadding: 8
+            )
+            .fixedSize()
+
+            if appState.dashboardWindowWidth >= 1080 {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform.path.ecg")
+                        .foregroundStyle(DS.Colors.upload)
+                        .font(.system(size: 11))
+                    Text(String(format: "高上传 ≥ %.1f Mbps / %ds", appState.settings.eventThresholdMbps, appState.settings.eventMinDurationSeconds))
+                        .font(DS.Typography.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer(minLength: 4)
@@ -260,6 +353,65 @@ struct EventsPageView: View {
         .frame(height: 40)
     }
 
+    private func activityEventCard(_ act: NetworkActivityEvent) -> some View {
+        let isSelected = (selectedActivity?.id == act.id)
+        let accent: Color = {
+            switch act.category {
+            case .networkChange: return DS.Colors.download
+            case .notification: return DS.Colors.statusNotice
+            case .aiGuard: return DS.Colors.categoryAI
+            }
+        }()
+        return Button {
+            selectedActivityID = act.id
+            selectedEventID = nil
+            if !showInspector { showInspector = true }
+        } label: {
+            DSCard(padding: DS.Space.sm) {
+                HStack(alignment: .top, spacing: DS.Space.sm) {
+                    Image(systemName: act.category.symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .frame(width: 26, height: 26)
+                        .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(verbatim: act.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(verbatim: act.category.rawValue)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(accent.opacity(0.13), in: Capsule())
+                            Spacer(minLength: 6)
+                            Text(verbatim: Fmt.compactRecentTime(act.timestamp))
+                                .font(DS.Typography.monoCaption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        if !act.detail.isEmpty {
+                            Text(verbatim: act.detail)
+                                .font(DS.Typography.secondary)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                    .strokeBorder(isSelected ? DS.Glass.Accent.blue.opacity(0.65) : Color.clear, lineWidth: 1.2)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dsPointingHand()
+    }
+
     private var customDateSubbar: some View {
         let now = Date()
         let lowerEnd = min(appState.sharedCustomStart, now)
@@ -293,6 +445,7 @@ struct EventsPageView: View {
         let leadDest = ev.topDestinations.first
 
         return Button {
+            selectedActivityID = nil
             selectedEventID = ev.id
             if !showInspector { showInspector = true }
         } label: {
@@ -390,7 +543,66 @@ struct EventsPageView: View {
 
     private var eventDetailInspector: some View {
         ScrollView {
-            if let ev = selectedEvent {
+            if let act = selectedActivity {
+                let accent: Color = {
+                    switch act.category {
+                    case .networkChange: return DS.Colors.download
+                    case .notification: return DS.Colors.statusNotice
+                    case .aiGuard: return DS.Colors.categoryAI
+                    }
+                }()
+                VStack(alignment: .leading, spacing: DS.Space.md) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: act.category.symbol)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(accent)
+                            Text("活动事件详情")
+                                .font(DS.Typography.sectionTitle)
+                            Spacer()
+                            Text(verbatim: act.category.rawValue)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(accent.opacity(0.14), in: Capsule())
+                        }
+                        Text(verbatim: Fmt.fullDateTimeFormatter.string(from: act.date))
+                            .font(DS.Typography.secondary)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+
+                    DSCard(padding: DS.Space.sm) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: act.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !act.detail.isEmpty {
+                                Text(verbatim: act.detail)
+                                    .font(DS.Typography.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineSpacing(2.5)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("[\(Fmt.fullDateTimeFormatter.string(from: act.date))] [\(act.category.rawValue)] \(act.title)\n\(act.detail)", forType: .string)
+                        appState.showDashboardToast("已复制事件日志")
+                    } label: {
+                        DSAuroraActionButtonLabel(title: "复制日志内容", icon: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                    .dsPointingHand()
+                }
+                .padding(DS.Space.md)
+            } else if let ev = selectedEvent {
                 VStack(alignment: .leading, spacing: DS.Space.md) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {

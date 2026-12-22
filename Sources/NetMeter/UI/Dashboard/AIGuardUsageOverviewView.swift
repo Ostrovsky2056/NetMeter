@@ -106,14 +106,17 @@ struct AIGuardUsageOverviewView: View {
                 // 1. 极简四联汇总条（单一卡片 + 细分割线，零光晕噪声）
                 summaryMetricStrip
 
+                // 2. 顶部紧凑实时活跃 AI 客户端状态条（首屏直达，不埋在最底）
+                liveAIWorkspaceStrip
+
                 if snap.hasAnyData {
-                    // 2. 统一主分析画布（Apple Swift Charts 原生渲染，5 维度一键切换）
+                    // 3. 统一主分析画布（Apple Swift Charts 原生渲染，5 维度一键切换）
                     analyticsWorkbenchCard
 
-                    // 3. 双栏「周期用量历史（5h / 7d）」（支持切换历史周期与归因占比）
+                    // 4. 双栏「周期用量历史（5h / 7d）」（支持切换历史周期与归因占比）
                     windowHistoryCard
 
-                    // 4. 明细排行（模型消耗占比 + 项目/会话排行）
+                    // 5. 明细排行（模型消耗占比 + 项目/会话排行）
                     HStack(alignment: .top, spacing: DS.Space.md) {
                         modelBreakdownCard
                         projectRankingCard
@@ -121,9 +124,6 @@ struct AIGuardUsageOverviewView: View {
                 } else if !usageSvc.isScanning {
                     noLogsDetectedCard
                 }
-
-                // 5. 紧凑活跃 AI 客户端状态条
-                liveAIWorkspaceFooter
             }
         }
         .onAppear {
@@ -295,6 +295,8 @@ struct AIGuardUsageOverviewView: View {
                         .font(.system(size: 23, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.22), value: snap.todayTokens)
                     tokenSplitMiniBar
                     HStack {
                         Text(verbatim: "\(snap.todayRequests) 次请求")
@@ -355,6 +357,8 @@ struct AIGuardUsageOverviewView: View {
                 .font(.system(size: 23, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(valueColor)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.22), value: value)
             Spacer(minLength: 2)
             HStack(spacing: 4) {
                 Text(verbatim: detailLeft)
@@ -622,7 +626,7 @@ struct AIGuardUsageOverviewView: View {
     }
 
     private func usageMultiSeriesBody(metric: UsageSeriesMetric) -> some View {
-        let baseSeries: [AIUsageNamedSeries] = {
+        let allSeriesForTotal: [AIUsageNamedSeries] = {
             if seriesGrouping == .byModel {
                 if let mf = selectedModelFilter {
                     return snap.modelSeries.filter { $0.label == mf }
@@ -631,6 +635,14 @@ struct AIGuardUsageOverviewView: View {
             } else {
                 return snap.toolSeries
             }
+        }()
+
+        // 未筛选单模型时，图表最多绘前 6 条主曲线避免视觉拥挤，但汇总数严格按全量计算
+        let baseSeries: [AIUsageNamedSeries] = {
+            if seriesGrouping == .byModel && selectedModelFilter == nil {
+                return Array(allSeriesForTotal.prefix(6))
+            }
+            return allSeriesForTotal
         }()
 
         let xLabels = snap.dailySeries.map(\.shortLabel)
@@ -667,18 +679,18 @@ struct AIGuardUsageOverviewView: View {
             switch metric {
             case .tokens:
                 let v = isHover
-                    ? baseSeries.reduce(0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].tokens : 0) }
-                    : baseSeries.reduce(0) { $0 + $1.totalTokens }
+                    ? allSeriesForTotal.reduce(0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].tokens : 0) }
+                    : allSeriesForTotal.reduce(0) { $0 + $1.totalTokens }
                 return AIAnalyticsChartStyle.formatIntegerGrouped(v)
             case .cost:
                 let v = isHover
-                    ? baseSeries.reduce(0.0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].costUSD : 0) }
-                    : baseSeries.reduce(0.0) { $0 + $1.totalCostUSD }
+                    ? allSeriesForTotal.reduce(0.0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].costUSD : 0) }
+                    : allSeriesForTotal.reduce(0.0) { $0 + $1.totalCostUSD }
                 return AIUsageTelemetryService.formatUSD(v)
             case .messages:
                 let v = isHover
-                    ? baseSeries.reduce(0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].requests : 0) }
-                    : baseSeries.reduce(0) { $0 + $1.totalRequests }
+                    ? allSeriesForTotal.reduce(0) { $0 + (hoveredDayIdx! < $1.points.count ? $1.points[hoveredDayIdx!].requests : 0) }
+                    : allSeriesForTotal.reduce(0) { $0 + $1.totalRequests }
                 return AIAnalyticsChartStyle.formatIntegerGrouped(v)
             }
         }()
@@ -707,6 +719,8 @@ struct AIGuardUsageOverviewView: View {
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.20), value: heroText)
                 }
                 Spacer()
                 Text(verbatim: lastUpdatedLabel)
@@ -801,6 +815,8 @@ struct AIGuardUsageOverviewView: View {
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.20), value: heroCalls)
                 }
                 Spacer()
                 Text(verbatim: coverageText)
@@ -852,16 +868,28 @@ struct AIGuardUsageOverviewView: View {
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .contentTransition(.numericText())
+                        .animation(.snappy(duration: 0.20), value: totalVal)
                 }
                 Spacer()
                 if codeMetric == .editedLines && snap.totalEditedLines == 0 && snap.totalEditEvents > 0 {
-                    Text("当前日志未记录行级 diff，已自动回退显示编辑次数")
+                    Text("当前日志未记录行级 diff，已自动切换为编辑次数")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                 } else {
                     Text("仅统计整数变更行数，不缓存代码正文")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
+                }
+            }
+            .onAppear {
+                if codeMetric == .editedLines && snap.totalEditedLines == 0 && snap.totalEditEvents > 0 {
+                    codeMetric = .editEvents
+                }
+            }
+            .onChange(of: snap.totalEditedLines) { _, newLines in
+                if codeMetric == .editedLines && newLines == 0 && snap.totalEditEvents > 0 {
+                    codeMetric = .editEvents
                 }
             }
 
@@ -1135,7 +1163,7 @@ struct AIGuardUsageOverviewView: View {
                                             Capsule().fill(Color.primary.opacity(0.06))
                                             Capsule()
                                                 .fill(barColor.opacity(0.85))
-                                                .frame(width: max(4, geo.size.width * CGFloat(item.shareRatio)))
+                                                .frame(width: min(geo.size.width, max(4, geo.size.width * CGFloat(min(1.0, max(0.0, item.shareRatio))))))
                                         }
                                     }
                                     .frame(height: 3.5)
@@ -1222,59 +1250,87 @@ struct AIGuardUsageOverviewView: View {
         }
     }
 
-    // MARK: - Section 5: Compact Live AI Clients Footer
+    // MARK: - Section 2: Compact Live AI Clients Strip (Visible Above the Fold)
 
-    private var liveAIWorkspaceFooter: some View {
-        DSCard(padding: DS.Space.sm) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
+    private var liveAIWorkspaceStrip: some View {
+        DSCard(padding: 0) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     Circle()
                         .fill(guardSvc.watchedProcesses.isEmpty ? Color.secondary.opacity(0.35) : DS.Colors.statusNormal)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 6.5, height: 6.5)
                     Text(verbatim: guardSvc.watchedProcesses.isEmpty
-                         ? "当前无运行中的 AI 客户端进程"
-                         : "正在运行的 AI 客户端 (\(guardSvc.watchedProcesses.count))")
-                        .font(.system(size: 11.5, weight: .medium))
+                         ? "当前无运行中的 AI 客户端"
+                         : "运行中 (\(guardSvc.watchedProcesses.count))")
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(guardSvc.watchedProcesses.isEmpty ? .secondary : .primary)
-                    Spacer()
-                    Button("出口与诊断 →") {
-                        onJumpToDiagnosis()
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(DS.Colors.download)
-                    .dsPointingHand()
+                        .fixedSize()
                 }
-                .padding(.horizontal, 6)
 
                 if !guardSvc.watchedProcesses.isEmpty {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 6) {
-                        ForEach(guardSvc.watchedProcesses.prefix(6)) { proc in
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(proc.relayHop.isSafeForOverseasAI ? DS.Colors.statusNormal : DS.Colors.statusAnomaly)
-                                    .frame(width: 6, height: 6)
-                                Text(verbatim: proc.displayName)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .lineLimit(1)
-                                Text(verbatim: proc.relayHop.badgeText)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(verbatim: "↑\(Fmt.rate(proc.upRate))  ↓\(Fmt.rate(proc.downRate))")
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                    Rectangle()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+                        .frame(width: 1, height: 16)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(guardSvc.watchedProcesses.prefix(8)) { proc in
+                                let isRisk = !proc.isLocalInferenceProduct && (proc.hasSplitTelemetryLeak || !proc.relayHop.isSafeForOverseasAI)
+                                let hasTraffic = proc.upRate >= 1 || proc.downRate >= 1
+                                Button {
+                                    onJumpToDiagnosis()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(isRisk ? DS.Colors.statusAnomaly : (proc.relayHop == .standby ? Color.secondary.opacity(0.45) : DS.Colors.statusNormal))
+                                            .frame(width: 5.5, height: 5.5)
+                                        Text(verbatim: proc.displayName)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(verbatim: proc.relayHop.badgeText)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(isRisk ? DS.Colors.statusAnomaly : .secondary)
+                                            .lineLimit(1)
+                                        if hasTraffic {
+                                            Text(verbatim: "↑\(Fmt.menuRate(proc.upRate)) ↓\(Fmt.menuRate(proc.downRate))")
+                                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                                .monospacedDigit()
+                                                .foregroundStyle(DS.Colors.download)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4.5)
+                                    .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            isRisk ? DS.Colors.statusAnomaly.opacity(0.42) : DS.Colors.cardBorder(colorScheme).opacity(0.55),
+                                            lineWidth: 0.7
+                                        )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .dsPointingHand()
+                                .dsTooltip("\(proc.displayName) · \(proc.relayHop.technicalDetail)\n点击查看出口与诊断详情", id: "live_ai_proc_\(proc.id)")
                             }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                     }
+                } else {
+                    Spacer()
                 }
+
+                Button("出口与诊断 →") {
+                    onJumpToDiagnosis()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(DS.Colors.download)
+                .fixedSize()
+                .dsPointingHand()
             }
-            .padding(2)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
         }
     }
 
@@ -1289,7 +1345,7 @@ struct AIGuardUsageOverviewView: View {
             ForEach(options) { opt in
                 let sel = selection.wrappedValue == opt
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                         selection.wrappedValue = opt
                     }
                 } label: {

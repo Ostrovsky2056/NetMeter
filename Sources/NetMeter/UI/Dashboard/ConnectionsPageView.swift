@@ -282,12 +282,18 @@ struct ConnectionsPageView: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
-                Text(verbatim: "\(filteredConnectionCount) 条")
+                Text(verbatim: filteredConnectionCount >= 250 ? "250+ 条（前 250）" : "\(filteredConnectionCount) 条")
                     .font(DS.Typography.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
                     .fixedSize()
+
+                DSInfoHint(
+                    text: "列说明：\n• 协议：传输协议（TCP4/TCP6/UDP）及所走网卡（en0 为 Wi-Fi，utun 为代理虚拟网卡）\n• 本地端口：本机发起连接使用的源端口与本机绑定地址（悬浮可看完整 IPv6）\n• 远端目标：正在通信的外部域名或 IP、归属地及代理规则\n• 实时速率 / 连接累计：当前连接的实时吞吐与本次会话建立以来的累计字节（最多展示前 250 条活跃连接）",
+                    id: "conn_columns_guide",
+                    preferredEdge: .bottom
+                )
 
                 Spacer(minLength: 4)
 
@@ -391,7 +397,7 @@ struct ConnectionsPageView: View {
             }
         }
         .padding(.horizontal, DS.Space.md)
-        .frame(height: 42)
+        .frame(height: 40)
     }
 
     // MARK: - 视图 A：实时活跃连接表格（带国旗/地区标签）
@@ -469,22 +475,38 @@ struct ConnectionsPageView: View {
                 .width(min: 48, ideal: 56, max: 85)
 
                 TableColumn("本地端口") { conn in
-                    let localLabel: String = {
+                    let portLabel: String = (conn.localPort.isEmpty || conn.localPort == "*") ? "—" : ":\(conn.localPort)"
+                    let rawLocalAddr: String = {
                         if !conn.localEndpoint.isEmpty && conn.localEndpoint != "*" {
-                            let maskedLocal = Fmt.maskIP(conn.localEndpoint, masked: appState.settings.maskPublicIPs)
-                            return maskedLocal
+                            return Fmt.maskIP(conn.localEndpoint, masked: appState.settings.maskPublicIPs)
                         }
-                        return conn.localPort.isEmpty || conn.localPort == "*" ? "*" : ":\(conn.localPort)"
+                        return ""
                     }()
-                    Text(verbatim: localLabel)
-                        .font(DS.Typography.monoSmall)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 38, alignment: .leading)
+                    let isIPv6 = rawLocalAddr.contains(":")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: portLabel)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .foregroundStyle(.primary.opacity(0.88))
+                        if !rawLocalAddr.isEmpty {
+                            Text(verbatim: rawLocalAddr)
+                                .font(DS.Typography.monoCaption)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .truncationMode(isIPv6 ? .middle : .tail)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                    .dsTooltip(
+                        rawLocalAddr.isEmpty
+                            ? "本地源端口 \(portLabel)"
+                            : "本地地址：\(rawLocalAddr)\n本地端口：\(portLabel)（右键可复制）",
+                        id: "conn_local_\(conn.id)"
+                    )
                 }
-                .width(min: 54, ideal: 72, max: 124)
+                .width(min: 108, ideal: 152, max: 240)
 
                 TableColumn("远端目标 / 归属") { conn in
                     remoteAddressCell(conn)
@@ -544,6 +566,7 @@ struct ConnectionsPageView: View {
             .scrollContentBackground(.hidden)
             .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
             .environment(\.defaultMinListRowHeight, 42)
+            .dsAuroraTableStyle(selectionKey: items.count, colorScheme: colorScheme)
         }
     }
 
@@ -706,6 +729,7 @@ struct ConnectionsPageView: View {
             .scrollContentBackground(.hidden)
             .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
             .environment(\.defaultMinListRowHeight, 42)
+            .dsAuroraTableStyle(selectionKey: items.count, colorScheme: colorScheme)
         }
     }
 
@@ -719,7 +743,11 @@ struct ConnectionsPageView: View {
         } else {
             let resolveOn = appState.settings.reverseDNSEnabled
             let maskedRemote = Fmt.maskIP(conn.remoteAddress, masked: appState.settings.maskPublicIPs)
-            let maskedEndpoint = conn.remotePort.isEmpty ? maskedRemote : "\(maskedRemote):\(conn.remotePort)"
+            let isRemoteIPv6 = maskedRemote.contains(":")
+            let maskedEndpoint: String = {
+                if conn.remotePort.isEmpty { return maskedRemote }
+                return isRemoteIPv6 ? "[\(maskedRemote)]:\(conn.remotePort)" : "\(maskedRemote):\(conn.remotePort)"
+            }()
             let ptr = ReverseDNSResolver.shared.cachedHostname(
                 for: conn.remoteAddress,
                 enabled: resolveOn
@@ -730,6 +758,13 @@ struct ConnectionsPageView: View {
                 return ptr
             }()
             let maskedHost = rawDomain.map { Fmt.maskIP($0, masked: appState.settings.maskPublicIPs) }
+            let primaryRemoteDisplay: String = {
+                if let host = maskedHost {
+                    if conn.remotePort.isEmpty { return host }
+                    return host.contains(":") ? "[\(host)]:\(conn.remotePort)" : "\(host):\(conn.remotePort)"
+                }
+                return maskedEndpoint
+            }()
             let norm = DestinationAnalyzer.normalizeDestination(
                 remoteIP: conn.remoteAddress,
                 ptrHost: !conn.remoteHostname.isEmpty ? conn.remoteHostname : ptr
@@ -748,12 +783,18 @@ struct ConnectionsPageView: View {
                             .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
                     }
 
-                    Text(verbatim: maskedHost != nil ? (conn.remotePort.isEmpty ? maskedHost! : "\(maskedHost!):\(conn.remotePort)") : maskedEndpoint)
+                    Text(verbatim: primaryRemoteDisplay)
                         .font(DS.Typography.monoSmall)
                         .fontWeight(maskedHost != nil ? .medium : .regular)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .layoutPriority(1)
+                        .dsTooltip(
+                            maskedHost != nil
+                                ? "远端域名：\(primaryRemoteDisplay)\n远端 IP：\(maskedEndpoint)"
+                                : "远端端点：\(maskedEndpoint)",
+                            id: "conn_remote_\(conn.id)"
+                        )
 
                     if !conn.isLAN && !norm.serviceName.isEmpty && norm.serviceName != "代理网关" {
                         DSServiceBadge(name: norm.serviceName, isProxiedNode: false)

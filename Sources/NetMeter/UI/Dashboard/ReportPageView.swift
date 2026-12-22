@@ -13,6 +13,7 @@ struct ReportPageView: View {
     @State private var generationSeq: Int = 0
     @State private var renderedFlushGen: Int = -1
     @State private var savedURL: URL? = nil
+    @State private var exportSuccessMessage: String? = nil
     @State private var exportErrorMessage: String? = nil
 
     private var activeRangeInfo: (startTs: Int, endTs: Int, label: String) {
@@ -47,9 +48,33 @@ struct ReportPageView: View {
     var body: some View {
         VStack(spacing: 0) {
             controlHeader
+            Divider().opacity(0.5)
+            reportContextSummaryBar
             if appState.sharedTimeRange == .custom {
                 Divider().opacity(0.5)
                 customDateSubbar
+            }
+            if let okMsg = exportSuccessMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(DS.Colors.statusNormal)
+                    Text(verbatim: okMsg)
+                        .font(DS.Typography.secondary)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if let url = savedURL {
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Colors.download)
+                        .dsPointingHand()
+                    }
+                }
+                .padding(.horizontal, DS.Space.md)
+                .padding(.vertical, 6)
+                .background(DS.Colors.statusNormal.opacity(0.10))
             }
             if let err = exportErrorMessage {
                 HStack(spacing: 6) {
@@ -105,6 +130,20 @@ struct ReportPageView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(DS.Space.lg)
+                }
+                .overlay {
+                    if isGenerating {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在更新预览…")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
+                        .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
+                    }
                 }
             } else {
                 DSEmptyStateView(
@@ -177,6 +216,25 @@ struct ReportPageView: View {
             .buttonStyle(.plain)
             .fixedSize()
             .dsPointingHand()
+
+            DSAuroraDropdownMenu(
+                items: [
+                    DSAuroraMenuItem(id: "csv_daily", title: "导出按日汇总 CSV（全量历史）", isSelected: false) {
+                        triggerStructuredExport(.dailySummaryCSV, label: "按日汇总 CSV")
+                    },
+                    DSAuroraMenuItem(id: "csv_app", title: "导出应用按日明细 CSV（全量历史）", isSelected: false) {
+                        triggerStructuredExport(.appDailyDetailCSV, label: "应用明细 CSV")
+                    },
+                    DSAuroraMenuItem(id: "json_full", title: "导出完整数据 JSON（全量历史）", isSelected: false) {
+                        triggerStructuredExport(.fullJSON, label: "完整 JSON")
+                    }
+                ],
+                width: 248,
+                alignTrailing: true
+            ) { isOpen in
+                DSAuroraDropdownTrigger(title: "导出 CSV / JSON", isOpen: isOpen)
+            }
+            .fixedSize()
 
             Button {
                 exportPDFWithSavePanel()
@@ -323,6 +381,61 @@ struct ReportPageView: View {
             } catch {
                 savedURL = nil
                 exportErrorMessage = "导出 PDF 失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private var reportContextSummaryBar: some View {
+        let locName: String = {
+            let key = appState.settings.selectedLocationFilterKey
+            if key == "all" { return "全部网络位置" }
+            if let hit = appState.knownLocations.first(where: { $0.locationId == key }) {
+                return hit.name
+            }
+            return appState.activeLocation?.name ?? "当前网络"
+        }()
+
+        return HStack(spacing: 12) {
+            Label(activeRangeInfo.label, systemImage: "calendar")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("·").foregroundStyle(.tertiary)
+            Label(locName, systemImage: "location")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text("·").foregroundStyle(.tertiary)
+            Label(
+                appState.settings.maskPublicIPs ? "公网 IP 已脱敏" : "公网 IP 原文显示",
+                systemImage: appState.settings.maskPublicIPs ? "eye.slash" : "eye"
+            )
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(appState.settings.maskPublicIPs ? DS.Colors.statusNormal : .secondary)
+            Spacer()
+            Text("PDF 按当前周期生成 · CSV/JSON 导出全量历史")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, DS.Space.md)
+        .padding(.vertical, 7)
+        .background(DS.Colors.subtleFill(colorScheme).opacity(0.65))
+    }
+
+    private func triggerStructuredExport(_ format: ExportFormat, label: String) {
+        exportErrorMessage = nil
+        exportSuccessMessage = nil
+        TrafficExporter.saveWithPanelAsync(format: format, appState: appState) { outcome in
+            switch outcome {
+            case .saved(let url):
+                savedURL = url
+                exportErrorMessage = nil
+                exportSuccessMessage = "已导出\(label)：\(url.lastPathComponent)"
+                appState.showDashboardToast("已导出\(label)")
+            case .failed(let err):
+                savedURL = nil
+                exportSuccessMessage = nil
+                exportErrorMessage = "导出\(label)失败：\(err)"
+            case .cancelled:
+                break
             }
         }
     }

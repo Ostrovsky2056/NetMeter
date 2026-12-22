@@ -182,6 +182,10 @@ struct AIMultiSeriesLineChartView: View {
         max(1.0, Double(xLabels.count - 1))
     }
 
+    private var chartDataSignature: String {
+        "\(xLabels.count)-\(visibleSeries.map(\.id).joined(separator: ","))-\(visibleSeries.first?.values.prefix(3).map { Int($0) } ?? [])"
+    }
+
     var body: some View {
         let xTicks = AIAnalyticsChartStyle.sparseXAxisIndices(count: xLabels.count)
 
@@ -196,7 +200,7 @@ struct AIMultiSeriesLineChartView: View {
                         .interpolationMethod(.monotone)
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [pt.color.opacity(0.20), pt.color.opacity(0.01)],
+                                colors: [pt.color.opacity(0.22), pt.color.opacity(0.01)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -209,10 +213,17 @@ struct AIMultiSeriesLineChartView: View {
                         series: .value("系列", pt.seriesID)
                     )
                     .interpolationMethod(.monotone)
-                    .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round))
-                    .foregroundStyle(pt.color)
+                    .lineStyle(StrokeStyle(lineWidth: focusedSeriesID == pt.seriesID ? 2.5 : 2.0, lineCap: .round, lineJoin: .round))
+                    .foregroundStyle(pt.color.opacity(hoveredIndex != nil && visibleSeries.count > 1 ? 0.92 : 1.0))
 
                     if let hi = hoveredIndex, hi == pt.dayIndex, pt.value > 0 {
+                        PointMark(
+                            x: .value("日期", pt.dayIndex),
+                            y: .value("数值", pt.value)
+                        )
+                        .symbolSize(110)
+                        .foregroundStyle(pt.color.opacity(0.24))
+
                         PointMark(
                             x: .value("日期", pt.dayIndex),
                             y: .value("数值", pt.value)
@@ -225,9 +236,11 @@ struct AIMultiSeriesLineChartView: View {
                 if let hi = hoveredIndex, hi >= 0, hi < xLabels.count {
                     RuleMark(x: .value("悬停日期", hi))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        .foregroundStyle(Color.primary.opacity(0.24))
+                        .foregroundStyle(Color.primary.opacity(0.26))
                 }
             }
+            .animation(.spring(response: 0.36, dampingFraction: 0.84), value: chartDataSignature)
+            .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.86), value: hoveredIndex)
             .chartXScale(domain: -0.25...(xDomainUpper + 0.25))
             .chartXAxis {
                 AxisMarks(values: xTicks) { val in
@@ -270,11 +283,15 @@ struct AIMultiSeriesLineChartView: View {
                                     if let rawIdx: Double = proxy.value(atX: relX) {
                                         let clamped = min(max(0, Int(round(rawIdx))), max(0, xLabels.count - 1))
                                         if hoveredIndex != clamped {
-                                            hoveredIndex = clamped
+                                            withAnimation(.interactiveSpring(response: 0.20, dampingFraction: 0.86)) {
+                                                hoveredIndex = clamped
+                                            }
                                         }
                                     }
                                 case .ended:
-                                    hoveredIndex = nil
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        hoveredIndex = nil
+                                    }
                                 }
                             }
 
@@ -294,7 +311,8 @@ struct AIMultiSeriesLineChartView: View {
                                 .frame(width: cardWidth, alignment: .leading)
                                 .offset(x: clampedX, y: plotRect.minY + 6)
                                 .allowsHitTesting(false)
-                                .transition(.opacity)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                                .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: hi)
                         }
                     }
                 }
@@ -428,46 +446,143 @@ struct AICodeActivityBarChartView: View {
         }
     }
 
-    var body: some View {
-        let xTicks = AIAnalyticsChartStyle.sparseXAxisIndices(count: labels.count)
-        let upper = max(1, labels.count - 1)
+    private func barStyle(isHovered: Bool, isDimmed: Bool) -> AnyShapeStyle {
+        if isHovered {
+            return AnyShapeStyle(barColor)
+        }
+        return AnyShapeStyle(
+            LinearGradient(
+                colors: [
+                    barColor.opacity(isDimmed ? 0.42 : 0.92),
+                    barColor.opacity(isDimmed ? 0.24 : 0.56)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
 
-        Chart {
-            ForEach(data) { item in
-                let isHov = hoveredIndex == item.dayIndex
-                BarMark(
-                    x: .value("日期", item.dayIndex),
-                    y: .value("数值", item.value),
-                    width: .ratio(labels.count >= 24 ? 0.56 : 0.44)
-                )
-                .cornerRadius(5)
-                .foregroundStyle(
-                    isHov
-                        ? AnyShapeStyle(barColor)
-                        : AnyShapeStyle(
-                            LinearGradient(
-                                colors: [barColor.opacity(0.92), barColor.opacity(0.58)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                )
-            }
+    @ChartContentBuilder
+    private func barChartContent(baseHalfWidth: Double) -> some ChartContent {
+        ForEach(data) { item in
+            let isHov = hoveredIndex == item.dayIndex
+            let isDimmed = hoveredIndex != nil && !isHov
+            let halfW = isHov ? min(0.42, baseHalfWidth * 1.18) : baseHalfWidth
+            let center = Double(item.dayIndex)
+            RectangleMark(
+                xStart: .value("开始", center - halfW),
+                xEnd: .value("结束", center + halfW),
+                yStart: .value("基线", 0.0),
+                yEnd: .value("数值", item.value)
+            )
+            .cornerRadius(5)
+            .foregroundStyle(barStyle(isHovered: isHov, isDimmed: isDimmed))
+        }
 
-            if let hi = hoveredIndex, hi >= 0, hi < labels.count {
-                RuleMark(x: .value("悬停日期", hi))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .foregroundStyle(Color.primary.opacity(0.22))
+        if let hi = hoveredIndex, hi >= 0, hi < labels.count {
+            RuleMark(x: .value("悬停日期", Double(hi)))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .foregroundStyle(Color.primary.opacity(0.24))
+        }
+    }
+
+    private func hoverPill(dayIndex hi: Int) -> some View {
+        let val = hi < values.count ? Int(round(values[hi])) : 0
+        let fillColor = colorScheme == .dark
+            ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.95)
+            : Color.white.opacity(0.96)
+        let borderColor = colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let shadowColor = Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12)
+
+        return HStack(spacing: 6) {
+            Text(verbatim: labels[hi])
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(verbatim: "\(AIAnalyticsChartStyle.formatIntegerGrouped(val))\(valueUnitSuffix)")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(barColor)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(width: 132)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fillColor))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(borderColor, lineWidth: 0.75))
+        .shadow(color: shadowColor, radius: 8, y: 3)
+    }
+
+    private func barOverlayView(proxy: ChartProxy) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location):
+                            guard let plotFrame = proxy.plotFrame else { return }
+                            let origin = geo[plotFrame].origin
+                            let relX = location.x - origin.x
+                            if let rawIdx: Double = proxy.value(atX: relX) {
+                                let clamped = min(max(0, Int(round(rawIdx))), max(0, labels.count - 1))
+                                if hoveredIndex != clamped {
+                                    withAnimation(.interactiveSpring(response: 0.20, dampingFraction: 0.86)) {
+                                        hoveredIndex = clamped
+                                    }
+                                }
+                            }
+                        case .ended:
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                hoveredIndex = nil
+                            }
+                        }
+                    }
+
+                if let hi = hoveredIndex,
+                   hi >= 0, hi < labels.count,
+                   let plotFrame = proxy.plotFrame,
+                   let xPosInPlot = proxy.position(forX: Double(hi)) {
+                    let plotRect = geo[plotFrame]
+                    let cursorX = plotRect.minX + xPosInPlot
+                    let cardWidth: CGFloat = 132
+                    let showOnLeft = (cursorX + 12 + cardWidth) > plotRect.maxX
+                    let rawX = showOnLeft ? (cursorX - 12 - cardWidth) : (cursorX + 12)
+                    let clampedX = min(max(plotRect.minX + 4, rawX), max(plotRect.minX + 4, plotRect.maxX - cardWidth - 4))
+
+                    hoverPill(dayIndex: hi)
+                        .offset(x: clampedX, y: plotRect.minY + 6)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.86), value: hi)
+                }
             }
         }
+    }
+
+    var body: some View {
+        let xTicks = AIAnalyticsChartStyle.sparseXAxisIndices(count: labels.count).map(Double.init)
+        let upper = max(1, labels.count - 1)
+        let baseHalfWidth: Double = labels.count >= 24 ? 0.30 : (labels.count >= 12 ? 0.28 : 0.24)
+        let gridColor = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+
+        Chart {
+            barChartContent(baseHalfWidth: baseHalfWidth)
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.82), value: values)
+        .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.86), value: hoveredIndex)
         .chartXScale(domain: -0.5...(Double(upper) + 0.5))
         .chartXAxis {
             AxisMarks(values: xTicks) { val in
                 AxisValueLabel {
-                    if let idx = val.as(Int.self), idx >= 0, idx < labels.count {
-                        Text(verbatim: labels[idx])
-                            .font(.system(size: 10.5, weight: hoveredIndex == idx ? .semibold : .regular))
-                            .foregroundStyle(hoveredIndex == idx ? Color.primary : .secondary)
+                    if let d = val.as(Double.self) {
+                        let idx = Int(round(d))
+                        if idx >= 0, idx < labels.count {
+                            let isHov = hoveredIndex == idx
+                            Text(verbatim: labels[idx])
+                                .font(.system(size: 10.5, weight: isHov ? .semibold : .regular))
+                                .foregroundStyle(isHov ? Color.primary : Color.secondary)
+                        }
                     }
                 }
             }
@@ -475,7 +590,7 @@ struct AICodeActivityBarChartView: View {
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { val in
                 AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6))
-                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+                    .foregroundStyle(gridColor)
                 AxisValueLabel {
                     if let d = val.as(Double.self) {
                         Text(verbatim: yAxisFormatter(d))
@@ -487,67 +602,7 @@ struct AICodeActivityBarChartView: View {
             }
         }
         .chartOverlay { proxy in
-            GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    Rectangle()
-                        .fill(Color.clear)
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let origin = geo[plotFrame].origin
-                                let relX = location.x - origin.x
-                                if let rawIdx: Double = proxy.value(atX: relX) {
-                                    let clamped = min(max(0, Int(round(rawIdx))), max(0, labels.count - 1))
-                                    if hoveredIndex != clamped {
-                                        hoveredIndex = clamped
-                                    }
-                                }
-                            case .ended:
-                                hoveredIndex = nil
-                            }
-                        }
-
-                    if let hi = hoveredIndex,
-                       hi >= 0, hi < labels.count,
-                       let plotFrame = proxy.plotFrame,
-                       let xPosInPlot = proxy.position(forX: hi) {
-                        let plotRect = geo[plotFrame]
-                        let cursorX = plotRect.minX + xPosInPlot
-                        let cardWidth: CGFloat = 132
-                        let showOnLeft = (cursorX + 12 + cardWidth) > plotRect.maxX
-                        let rawX = showOnLeft ? (cursorX - 12 - cardWidth) : (cursorX + 12)
-                        let clampedX = min(max(plotRect.minX + 4, rawX), max(plotRect.minX + 4, plotRect.maxX - cardWidth - 4))
-                        let val = hi < values.count ? Int(round(values[hi])) : 0
-
-                        HStack(spacing: 6) {
-                            Text(verbatim: labels[hi])
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(verbatim: "\(AIAnalyticsChartStyle.formatIntegerGrouped(val))\(valueUnitSuffix)")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(barColor)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(width: cardWidth)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(colorScheme == .dark ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.95) : Color.white.opacity(0.96))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10), lineWidth: 0.75)
-                        )
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12), radius: 8, y: 3)
-                        .offset(x: clampedX, y: plotRect.minY + 6)
-                        .allowsHitTesting(false)
-                    }
-                }
-            }
+            barOverlayView(proxy: proxy)
         }
         .frame(height: chartHeight)
     }

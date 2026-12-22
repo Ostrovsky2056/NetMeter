@@ -15,11 +15,21 @@ enum AIRelayHopKind: Equatable, Sendable {
 
     var badgeText: String {
         switch self {
-        case .localProxy(let port): return "经本地端口 :\(port)"
-        case .tunTunnel(let bsd): return "疑似隧道 (\(bsd))"
-        case .directPhysical(let bsd): return "观察到直连 (\(bsd))"
-        case .unknownEndpoint: return "外连接口未知"
-        case .standby: return "无活动外连"
+        case .localProxy(let port): return "本地代理 :\(port)"
+        case .tunTunnel: return "经 TUN 代理"
+        case .directPhysical(let bsd): return "直连出海 (\(bsd))"
+        case .unknownEndpoint: return "通道待确认"
+        case .standby: return "当前待命"
+        }
+    }
+
+    var technicalDetail: String {
+        switch self {
+        case .localProxy(let port): return "进程连接本机代理端口 127.0.0.1:\(port)"
+        case .tunTunnel(let bsd): return "流量经虚拟网卡 \(bsd) 接管转发"
+        case .directPhysical(let bsd): return "观察到经物理网卡 \(bsd) 直接出网，可能存在绕过代理风险"
+        case .unknownEndpoint: return "仅观察到外连端点，暂无法确认出站网卡"
+        case .standby: return "当前采样时刻无活跃外网连接"
         }
     }
 
@@ -2384,6 +2394,12 @@ final class AIGuardService: ObservableObject {
         guard Bundle.main.bundleIdentifier != nil else { return }
         // 系统通知默认对公网 IP 脱敏，防止锁屏横幅直接泄露节点或宽带 IP
         let safeBody = Fmt.maskIP(body, masked: true)
+        NetworkActivityLogStore.shared.record(
+            category: .aiGuard,
+            severity: .warning,
+            title: title,
+            detail: safeBody
+        )
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
             DispatchQueue.main.async {
                 self?.notificationAuthDenied = (settings.authorizationStatus == .denied)

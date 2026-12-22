@@ -232,21 +232,19 @@ struct DestinationsPageView: View {
     }
 
     private var selectedDestination: DestinationSummaryRow? {
-        guard let id = selectedDestID else { return filteredRows.first }
-        return filteredRows.first(where: { $0.id == id }) ?? filteredRows.first
+        guard let id = selectedDestID else { return nil }
+        return filteredRows.first(where: { $0.id == id })
     }
 
     private var selectedGroup: AggregatedGroupRow? {
-        guard let id = selectedGroupID else { return aggregatedGroups.first }
-        return aggregatedGroups.first(where: { $0.id == id }) ?? aggregatedGroups.first
+        guard let id = selectedGroupID else { return nil }
+        return aggregatedGroups.first(where: { $0.id == id })
     }
 
     var body: some View {
         DSInspectorSplitView(isPresented: $showInspector, inspectorWidth: 236) {
             VStack(spacing: 0) {
                 filterSubbar
-                Divider().opacity(0.45)
-                introGuideBanner
                 if appState.sharedTimeRange == .custom {
                     Divider().opacity(0.5)
                     customDateSubbar
@@ -329,179 +327,315 @@ struct DestinationsPageView: View {
         }
     }
 
-    private var domainTable: some View {
-        Table(filteredRows, selection: $selectedDestID, sortOrder: $sortOrder) {
-            TableColumn("远端域名 / 网段", value: \.destKey) { row in
-                let cleanKey = DestinationAnalyzer.cleanDisplayKey(row.destKey)
-                let shownKey = displayDestKey(row.destKey)
-                let geo = appState.diagnostics.cachedGeoBadge(for: row.destKey)
-                HStack(spacing: DS.Space.xs) {
-                    if let geo, !geo.flag.isEmpty {
-                        Text(verbatim: geo.flag)
-                            .font(.system(size: 13))
-                            .frame(width: 18)
-                    } else {
-                        Image(systemName: row.isProxiedNode ? "network.badge.shield.half.filled" : (cleanKey.contains("/") ? "server.rack" : "globe"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(row.isProxiedNode ? DS.Colors.lan : DS.Colors.download)
-                            .frame(width: 18)
-                    }
-                    Text(verbatim: shownKey)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .layoutPriority(1)
-                }
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .clipped()
-            }
-            .width(min: 136, ideal: 158, max: 300)
-
-            TableColumn("归属地 / 服务", value: \.serviceName) { row in
-                let cleanKey = DestinationAnalyzer.cleanDisplayKey(row.destKey)
-                HStack(spacing: 5) {
-                    if let geo = appState.diagnostics.cachedGeoBadge(for: row.destKey), !geo.shortLabel.isEmpty {
-                        Text(verbatim: geo.shortLabel)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
-                    }
-
-                    if row.isProxiedNode {
-                        DSServiceBadge(name: row.serviceName, isProxiedNode: true)
-                    } else if !row.serviceName.isEmpty {
-                        DSServiceBadge(name: row.serviceName, isProxiedNode: false)
-                    } else if cleanKey.hasSuffix("/48") {
-                        Text("IPv6 网段")
-                            .font(DS.Typography.secondary)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    } else if cleanKey.contains("/") {
-                        Text("IPv4 网段")
-                            .font(DS.Typography.secondary)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .clipped()
-            }
-            .width(min: 118, ideal: 134, max: 220)
-
-            TableColumn("公网 ↑", value: \.wanUp) { row in
-                DSTableBytesText(bytes: row.wanUp, color: DS.Colors.upload)
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .trailing)
-            }
-            .width(min: 66, ideal: 74, max: 110)
-
-            TableColumn("公网 ↓", value: \.wanDown) { row in
-                DSTableBytesText(bytes: row.wanDown, color: DS.Colors.download, weight: .medium)
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .trailing)
-            }
-            .width(min: 66, ideal: 74, max: 110)
-
-            TableColumn("关联应用") { row in
-                if let first = row.apps.first {
-                    HStack(spacing: 5) {
-                        Image(nsImage: AppResolver.shared.icon(rawName: first.process, bundleId: first.bundleId, path: ""))
-                            .resizable()
-                            .frame(width: 15, height: 15)
-                        Text(verbatim: row.apps.count > 1 ? "\(first.displayName) 等 \(row.apps.count) 项" : first.displayName)
-                            .font(DS.Typography.secondary)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                    .clipped()
-                } else {
-                    Text("—").font(DS.Typography.secondary).foregroundStyle(.quaternary).frame(minHeight: 32)
-                }
-            }
-            .width(min: 88, ideal: 104, max: 175)
-
-            TableColumn("最近活跃", value: \.lastSeenTs) { row in
-                Text(verbatim: Fmt.compactRecentTime(row.lastSeenTs))
-                    .font(.system(size: 11, weight: .regular, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .trailing)
-            }
-            .width(min: 82, ideal: 88, max: 116)
+    private func toggleDestSort<V: Comparable>(_ kp: KeyPath<DestinationSummaryRow, V>) {
+        if let first = sortOrder.first, first.keyPath == kp {
+            sortOrder = [KeyPathComparator(kp, order: first.order == .forward ? .reverse : .forward)]
+        } else {
+            sortOrder = [KeyPathComparator(kp, order: .reverse)]
         }
-        .scrollContentBackground(.hidden)
-        .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
-        .dsAuroraTableStyle(selectionKey: selectedDestID, colorScheme: colorScheme)
+    }
+
+    private func destSortArrow<V: Comparable>(for kp: KeyPath<DestinationSummaryRow, V>) -> String? {
+        guard let first = sortOrder.first, first.keyPath == kp else { return nil }
+        return first.order == .forward ? "chevron.up" : "chevron.down"
+    }
+
+    private func destSortHeader<V: Comparable>(
+        title: String,
+        kp: KeyPath<DestinationSummaryRow, V>,
+        alignment: Alignment
+    ) -> some View {
+        let arrow = destSortArrow(for: kp)
+        return Button {
+            toggleDestSort(kp)
+        } label: {
+            HStack(spacing: 3) {
+                if alignment == .trailing { Spacer(minLength: 0) }
+                Text(verbatim: title)
+                    .font(.system(size: 11, weight: arrow != nil ? .semibold : .medium))
+                    .foregroundStyle(arrow != nil ? .primary : .secondary)
+                    .lineLimit(1)
+                if let arrow {
+                    Image(systemName: arrow)
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(DS.Colors.download)
+                }
+                if alignment == .leading { Spacer(minLength: 0) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dsPointingHand()
+    }
+
+    private var domainTable: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                destSortHeader(title: "远端域名 / 网段", kp: \.destKey, alignment: .leading)
+                    .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+
+                destSortHeader(title: "归属地 / 服务", kp: \.serviceName, alignment: .leading)
+                    .frame(width: 158, alignment: .leading)
+
+                destSortHeader(title: "公网 ↑", kp: \.wanUp, alignment: .trailing)
+                    .frame(width: 84, alignment: .trailing)
+
+                destSortHeader(title: "公网 ↓", kp: \.wanDown, alignment: .trailing)
+                    .frame(width: 84, alignment: .trailing)
+
+                Text("关联应用")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 140, alignment: .leading)
+
+                destSortHeader(title: "最近活跃", kp: \.lastSeenTs, alignment: .trailing)
+                    .frame(width: 88, alignment: .trailing)
+            }
+            .padding(.horizontal, DS.Space.md)
+            .frame(height: 30)
+            .background(colorScheme == .dark ? Color.white.opacity(0.025) : Color.black.opacity(0.02))
+
+            Divider().opacity(0.55)
+
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(filteredRows) { row in
+                        let isSelected = (selectedDestID == row.id)
+                        let cleanKey = DestinationAnalyzer.cleanDisplayKey(row.destKey)
+                        let shownKey = displayDestKey(row.destKey)
+                        let geo = appState.diagnostics.cachedGeoBadge(for: row.destKey)
+
+                        Button {
+                            selectedDestID = row.id
+                            if !showInspector { showInspector = true }
+                        } label: {
+                            HStack(spacing: 12) {
+                                HStack(spacing: DS.Space.xs) {
+                                    if let geo, !geo.flag.isEmpty {
+                                        Text(verbatim: geo.flag)
+                                            .font(.system(size: 13))
+                                            .frame(width: 18)
+                                    } else {
+                                        Image(systemName: row.isProxiedNode ? "network.badge.shield.half.filled" : (cleanKey.contains("/") ? "server.rack" : "globe"))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(row.isProxiedNode ? DS.Colors.lan : DS.Colors.download)
+                                            .frame(width: 18)
+                                    }
+                                    Text(verbatim: shownKey)
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .layoutPriority(1)
+                                }
+                                .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                                .clipped()
+
+                                HStack(spacing: 5) {
+                                    if let geo, !geo.shortLabel.isEmpty {
+                                        Text(verbatim: geo.shortLabel)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+                                            .overlay(Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
+                                    }
+
+                                    if row.isProxiedNode {
+                                        DSServiceBadge(name: row.serviceName, isProxiedNode: true)
+                                    } else if !row.serviceName.isEmpty {
+                                        DSServiceBadge(name: row.serviceName, isProxiedNode: false)
+                                    } else if cleanKey.hasSuffix("/48") {
+                                        Text("IPv6 网段")
+                                            .font(DS.Typography.secondary)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    } else if cleanKey.contains("/") {
+                                        Text("IPv4 网段")
+                                            .font(DS.Typography.secondary)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(width: 158, alignment: .leading)
+                                .clipped()
+
+                                DSTableBytesText(bytes: row.wanUp, color: DS.Colors.upload)
+                                    .frame(width: 84, alignment: .trailing)
+
+                                DSTableBytesText(bytes: row.wanDown, color: DS.Colors.download, weight: .medium)
+                                    .frame(width: 84, alignment: .trailing)
+
+                                Group {
+                                    if let first = row.apps.first {
+                                        HStack(spacing: 5) {
+                                            Image(nsImage: AppResolver.shared.icon(rawName: first.process, bundleId: first.bundleId, path: ""))
+                                                .resizable()
+                                                .frame(width: 15, height: 15)
+                                            Text(verbatim: row.apps.count > 1 ? "\(first.displayName) 等 \(row.apps.count) 项" : first.displayName)
+                                                .font(DS.Typography.secondary)
+                                                .monospacedDigit()
+                                                .lineLimit(1)
+                                        }
+                                    } else {
+                                        Text("—").font(DS.Typography.secondary).foregroundStyle(.quaternary)
+                                    }
+                                }
+                                .frame(width: 140, alignment: .leading)
+                                .clipped()
+
+                                Text(verbatim: Fmt.compactRecentTime(row.lastSeenTs))
+                                    .font(.system(size: 11, weight: .regular, design: .rounded))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 88, alignment: .trailing)
+                            }
+                            .padding(.horizontal, DS.Space.sm + 2)
+                            .frame(minHeight: 42)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(DS.Glass.Accent.blue.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(DS.Glass.Accent.blue.opacity(0.42), lineWidth: 0.75)
+                                        )
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .dsPointingHand()
+
+                        if !isSelected {
+                            Divider()
+                                .opacity(0.28)
+                                .padding(.horizontal, DS.Space.sm)
+                        }
+                    }
+                }
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 4)
+            }
+        }
     }
 
     private var groupedDimensionTable: some View {
-        Table(aggregatedGroups, selection: $selectedGroupID) {
-            TableColumn(groupDimension == .country ? "国家 / 地区归属" : "服务品牌分组") { grp in
-                HStack(spacing: 8) {
-                    if !grp.iconFlag.isEmpty {
-                        Text(verbatim: grp.iconFlag)
-                            .font(.system(size: 14))
-                            .frame(width: 20)
-                    } else {
-                        let info = DestinationAnalyzer.serviceInfo(forServiceName: grp.title)
-                        Image(systemName: info.symbol)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(info.color)
-                            .frame(width: 20)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: grp.title)
-                            .font(DS.Typography.bodyMedium)
-                            .lineLimit(1)
-                        Text(verbatim: "涵盖 \(grp.memberCount) 个域名 / 网段")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Text(groupDimension == .country ? "国家 / 地区归属" : "服务品牌分组")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+
+                Text("公网 ↑")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 96, alignment: .trailing)
+
+                Text("公网 ↓")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 96, alignment: .trailing)
+
+                Text("主要应用")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 170, alignment: .leading)
+            }
+            .padding(.horizontal, DS.Space.md)
+            .frame(height: 30)
+            .background(colorScheme == .dark ? Color.white.opacity(0.025) : Color.black.opacity(0.02))
+
+            Divider().opacity(0.55)
+
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(aggregatedGroups) { grp in
+                        let isSelected = (selectedGroupID == grp.id)
+                        Button {
+                            selectedGroupID = grp.id
+                            if !showInspector { showInspector = true }
+                        } label: {
+                            HStack(spacing: 12) {
+                                HStack(spacing: 8) {
+                                    if !grp.iconFlag.isEmpty {
+                                        Text(verbatim: grp.iconFlag)
+                                            .font(.system(size: 14))
+                                            .frame(width: 20)
+                                    } else {
+                                        let info = DestinationAnalyzer.serviceInfo(forServiceName: grp.title)
+                                        Image(systemName: info.symbol)
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                            .foregroundStyle(info.color)
+                                            .frame(width: 20)
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(verbatim: grp.title)
+                                            .font(DS.Typography.bodyMedium)
+                                            .lineLimit(1)
+                                        Text(verbatim: "涵盖 \(grp.memberCount) 个域名 / 网段")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
+                                .clipped()
+
+                                DSTableBytesText(bytes: grp.wanUp, color: DS.Colors.upload)
+                                    .frame(width: 96, alignment: .trailing)
+
+                                DSTableBytesText(bytes: grp.wanDown, color: DS.Colors.download, weight: .medium)
+                                    .frame(width: 96, alignment: .trailing)
+
+                                Group {
+                                    if let first = grp.apps.first {
+                                        HStack(spacing: 5) {
+                                            Image(nsImage: AppResolver.shared.icon(rawName: first.process, bundleId: first.bundleId, path: ""))
+                                                .resizable()
+                                                .frame(width: 16, height: 16)
+                                            Text(verbatim: grp.apps.count > 1 ? "\(first.displayName) 等 \(grp.apps.count) 项" : first.displayName)
+                                                .font(DS.Typography.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    } else {
+                                        Text("—").font(DS.Typography.secondary).foregroundStyle(.quaternary)
+                                    }
+                                }
+                                .frame(width: 170, alignment: .leading)
+                                .clipped()
+                            }
+                            .padding(.horizontal, DS.Space.sm + 2)
+                            .frame(minHeight: 42)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(DS.Glass.Accent.blue.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(DS.Glass.Accent.blue.opacity(0.42), lineWidth: 0.75)
+                                        )
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .dsPointingHand()
+
+                        if !isSelected {
+                            Divider()
+                                .opacity(0.28)
+                                .padding(.horizontal, DS.Space.sm)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                .clipped()
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 4)
             }
-            .width(min: 180, ideal: 235, max: 340)
-
-            TableColumn("公网 ↑") { grp in
-                DSTableBytesText(bytes: grp.wanUp, color: DS.Colors.upload)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .trailing)
-            }
-            .width(min: 75, ideal: 90, max: 130)
-
-            TableColumn("公网 ↓") { grp in
-                DSTableBytesText(bytes: grp.wanDown, color: DS.Colors.download, weight: .medium)
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .trailing)
-            }
-            .width(min: 75, ideal: 90, max: 130)
-
-            TableColumn("主要应用") { grp in
-                if let first = grp.apps.first {
-                    HStack(spacing: 5) {
-                        Image(nsImage: AppResolver.shared.icon(rawName: first.process, bundleId: first.bundleId, path: ""))
-                            .resizable()
-                            .frame(width: 16, height: 16)
-                        Text(verbatim: grp.apps.count > 1 ? "\(first.displayName) 等 \(grp.apps.count) 项" : first.displayName)
-                            .font(DS.Typography.secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
-                    .clipped()
-                } else {
-                    Text("—").font(DS.Typography.secondary).foregroundStyle(.quaternary)
-                }
-            }
-            .width(min: 130, ideal: 165, max: 240)
         }
-        .scrollContentBackground(.hidden)
-        .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
-        .dsAuroraTableStyle(selectionKey: selectedGroupID, colorScheme: colorScheme)
     }
 
     private var filterSubbar: some View {
@@ -534,6 +668,19 @@ struct DestinationsPageView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
 
+            Text(verbatim: "\(filteredRows.count) 项")
+                .font(DS.Typography.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+
+            DSInfoHint(
+                text: "查看本机流量发往的网站域名、云服务品牌（如 GitHub、Anthropic、iCloud）与国家/地区；点击任意行可在右侧反查发起连接的应用。",
+                id: "dest_page_guide",
+                preferredEdge: .bottom
+            )
+
             Button {
                 userToggledInspector = true
                 showInspector.toggle()
@@ -558,28 +705,7 @@ struct DestinationsPageView: View {
             .dsTooltip(showInspector ? "收起详情栏" : "展开详情栏", id: "dest_inspector_toggle", preferredEdge: .bottom)
         }
         .padding(.horizontal, DS.Space.md)
-        .frame(height: 42)
-    }
-
-    private var introGuideBanner: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "globe.asia.australia.fill")
-                .font(.system(size: 11.5))
-                .foregroundStyle(DS.Colors.download)
-            Text("查看本机流量都发往了哪些网站域名、云服务品牌（如 GitHub、Anthropic、iCloud）与国家/地区；点击任意行可在右侧反查发起连接的应用。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Text(verbatim: "共 \(filteredRows.count) 个目标")
-                .font(DS.Typography.monoCaption)
-                .monospacedDigit()
-                .foregroundStyle(.tertiary)
-                .fixedSize()
-        }
-        .padding(.horizontal, DS.Space.md)
-        .frame(height: 30)
-        .background(DS.Colors.subtleFill(colorScheme).opacity(0.35))
+        .frame(height: 40)
     }
 
     private var customDateSubbar: some View {
@@ -713,15 +839,45 @@ struct DestinationsPageView: View {
                             .dsPointingHand()
                             .dsTooltip("展开该站点的分小时上传/下载柱状图、夜间时段统计与实时连接快照", id: "dest_site_drilldown")
 
+                            let resolvedAuditTarget: String? = {
+                                if !cleanDestKey.contains("/") {
+                                    return cleanDestKey
+                                }
+                                // 聚合网段（如 154.21.87.0/24）尝试从当前活跃连接中匹配一个真实访问过的 IP
+                                let prefix = cleanDestKey.split(separator: "/").first.map(String.init) ?? ""
+                                let parts = prefix.split(separator: ".")
+                                if parts.count == 4 {
+                                    let netPrefix = parts.prefix(3).joined(separator: ".") + "."
+                                    if let hit = appState.activeConnections.first(where: { $0.remoteAddress.hasPrefix(netPrefix) }) {
+                                        return hit.remoteAddress
+                                    }
+                                }
+                                return nil
+                            }()
+
                             Button {
-                                appState.inspectTargetInIPAudit(cleanDestKey)
+                                guard let target = resolvedAuditTarget else { return }
+                                appState.inspectTargetInIPAudit(target)
+                                appState.showDashboardToast("已跳转 IP 体检并自动深查 \(target)")
                             } label: {
-                                DSAuroraActionButtonLabel(title: "IP深查", icon: "bolt.shield")
-                                    .frame(maxWidth: .infinity)
+                                DSAuroraActionButtonLabel(
+                                    title: resolvedAuditTarget != nil ? "深查目标" : "网段不可直查",
+                                    icon: "bolt.shield"
+                                )
+                                .frame(maxWidth: .infinity)
+                                .opacity(resolvedAuditTarget != nil ? 1.0 : 0.48)
                             }
                             .buttonStyle(.plain)
+                            .disabled(resolvedAuditTarget == nil)
                             .dsPointingHand()
-                            .dsTooltip("在 IP 体检中心深查该目标的真伪家宽、BGP 上游线路与黑名单信誉", id: "dest_deep_ip_audit")
+                            .dsTooltip(
+                                resolvedAuditTarget.map { target in
+                                    cleanDestKey.contains("/")
+                                        ? "将使用该网段当前活跃 IP（\(target)）自动跳转至 IP 体检中心深查"
+                                        : "自动跳转至 IP 体检中心并立即深查「\(target)」（域名按当前 DNS 解析结果查询）"
+                                } ?? "该条目为聚合网段（\(cleanDestKey)），当前无对应活跃单 IP，无法直接按单个 IP 深查",
+                                id: "dest_deep_ip_audit"
+                            )
                         }
                     }
 
@@ -806,7 +962,7 @@ struct DestinationsPageView: View {
                         Capsule().fill(Color.primary.opacity(0.07))
                         Capsule()
                             .fill(DS.Colors.uploadGradient)
-                            .frame(width: max(4, geo.size.width * (Double(slice.wanUp &+ slice.wanDown) / Double(denom))))
+                            .frame(width: min(geo.size.width, max(4, geo.size.width * min(1.0, max(0.0, Double(slice.wanUp &+ slice.wanDown) / Double(denom))))))
                     }
                 }
                 .frame(height: 4)
@@ -831,8 +987,8 @@ struct DestinationsPageView: View {
                 rows = fetched
                 recomputeVisibleData()
                 isLoading = false
-                if selectedDestID == nil {
-                    selectedDestID = fetched.first?.id
+                if let cur = selectedDestID, !fetched.contains(where: { $0.id == cur }) {
+                    selectedDestID = nil
                 }
                 appState.diagnostics.prefetchGeoBadges(for: Array(fetched.prefix(25).map(\.destKey)))
             }

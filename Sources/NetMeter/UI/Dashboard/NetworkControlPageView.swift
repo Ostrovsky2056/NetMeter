@@ -8,7 +8,6 @@ struct NetworkControlPageView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     enum ControlTab: String, CaseIterable, Identifiable {
-        case all = "全部控制"
         case dns = "DNS 与测速"
         case proxy = "系统代理"
         case interface = "网卡与位置"
@@ -40,18 +39,19 @@ struct NetworkControlPageView: View {
     @State private var newHostsProfileName: String = ""
     @State private var showUnmanagedHostsPreview: Bool = false
     @State private var showTurnOffWiFiConfirm: Bool = false
+    @State private var showEmergencyRescuePreview: Bool = false
     @State private var pendingDeleteDNSPreset: DNSPreset? = nil
     @State private var pendingDeleteSSIDRuleID: String? = nil
     @State private var pendingDeleteHostsProfileID: String? = nil
 
-    init(appState: AppState, initialTab: ControlTab = .all) {
+    init(appState: AppState, initialTab: ControlTab = .dns) {
         self.appState = appState
         self._control = ObservedObject(wrappedValue: appState.networkControl)
         self._selectedTab = State(initialValue: appState.requestedNetworkControlTab ?? initialTab)
     }
 
     private func shouldShow(_ tab: ControlTab) -> Bool {
-        selectedTab == .all || selectedTab == tab
+        selectedTab == tab
     }
 
     private func maskIPIfNeeded(_ raw: String) -> String {
@@ -69,9 +69,15 @@ struct NetworkControlPageView: View {
                         feedbackBanner(banner.message, isError: banner.isError)
                     }
 
+                    if let snap = control.lastRecoverySnapshot {
+                        recoverySnapshotBanner(snap)
+                    }
+
                     if let dead = control.deadProxyAlert {
                         deadProxyRescueBanner(dead)
                     }
+
+                    currentNetworkSummaryStrip
 
                     if shouldShow(.dns) {
                         dnsControlAndBenchmarkCard
@@ -92,6 +98,9 @@ struct NetworkControlPageView: View {
                 }
                 .padding(DS.Space.md)
             }
+        }
+        .sheet(isPresented: $showEmergencyRescuePreview) {
+            emergencyRescuePreviewSheet
         }
         .onAppear {
             if let req = appState.requestedNetworkControlTab {
@@ -147,7 +156,13 @@ struct NetworkControlPageView: View {
                             title: tab.rawValue,
                             isSelected: selectedTab == tab
                         ) {
-                            selectedTab = tab
+                            if DS.Motion.shouldReduceMotion {
+                                selectedTab = tab
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedTab = tab
+                                }
+                            }
                         }
                         .focusEffectDisabled()
                     }
@@ -743,9 +758,9 @@ struct NetworkControlPageView: View {
                     Spacer()
 
                     Button {
-                        control.runVPNCrashFullEmergencyRescue()
+                        showEmergencyRescuePreview = true
                     } label: {
-                        Label("VPN / 代理强退断网急救", systemImage: "cross.case.fill")
+                        Label("VPN / 代理强退断网急救…", systemImage: "cross.case.fill")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .buttonStyle(.auroraProminent)
@@ -1471,6 +1486,177 @@ struct NetworkControlPageView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: - Current Network Summary Strip & Safe Rollback / Preview
+
+    private var currentNetworkSummaryStrip: some View {
+        let svc = control.activeService
+        let svcTitle = svc.map { "\($0.serviceName) (\($0.bsdDevice))" } ?? control.selectedServiceName
+        let dnsText = (svc?.configuredDNS.isEmpty ?? true)
+            ? "DHCP 默认"
+            : (svc?.configuredDNS.prefix(2).joined(separator: ", ") ?? "DHCP 默认")
+        let proxyText = control.proxySnapshot.summaryLabel
+
+        return DSCard(padding: 0) {
+            HStack(spacing: 12) {
+                summaryChip(label: "当前网卡", value: svcTitle, tint: .primary)
+                summaryHairline
+                summaryChip(label: "当前 DNS", value: dnsText, tint: (svc?.configuredDNS.isEmpty ?? true) ? .secondary : DS.Colors.download)
+                summaryHairline
+                summaryChip(label: "系统代理", value: proxyText, tint: control.proxySnapshot.anyEnabled ? DS.Colors.statusNormal : .secondary)
+                summaryHairline
+                summaryChip(label: "MTU / IPv6", value: "\(svc?.mtu ?? 1500) · \(svc?.ipv6Mode.rawValue ?? "自动")", tint: .secondary)
+
+                Spacer(minLength: 8)
+
+                Button {
+                    showEmergencyRescuePreview = true
+                } label: {
+                    Label("断网急救…", systemImage: "cross.case.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.aurora)
+                .controlSize(.small)
+                .disabled(control.isBusy)
+                .fixedSize()
+                .dsPointingHand(!control.isBusy)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func summaryChip(label: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+            Text(verbatim: value)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
+    }
+
+    private var summaryHairline: some View {
+        Rectangle()
+            .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
+            .frame(width: 1, height: 24)
+    }
+
+    private func recoverySnapshotBanner(_ snap: NetworkControlRecoverySnapshot) -> some View {
+        HStack(spacing: DS.Space.sm) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DS.Colors.download)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "已保存「\(snap.actionLabel)」配置快照（\(Fmt.timeHMSFormatter.string(from: snap.capturedAt))）")
+                    .font(.system(size: 12, weight: .bold))
+                let dnsLabel = snap.configuredDNS.isEmpty ? "DHCP 默认" : snap.configuredDNS.joined(separator: ", ")
+                Text(verbatim: "网卡 \(snap.serviceName) · 原 DNS：\(dnsLabel) · 原系统代理：\(snap.proxySnapshot.summaryLabel)")
+                    .font(DS.Typography.secondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button("一键恢复快照") {
+                control.restoreLastRecoverySnapshot()
+            }
+            .buttonStyle(.auroraProminent)
+            .controlSize(.small)
+            .disabled(control.isBusy)
+            .fixedSize()
+            .dsPointingHand(!control.isBusy)
+
+            Button("忽略") {
+                control.lastRecoverySnapshot = nil
+            }
+            .buttonStyle(.aurora)
+            .controlSize(.small)
+            .fixedSize()
+        }
+        .padding(DS.Space.md)
+        .background(DS.Colors.download.opacity(0.09), in: RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                .strokeBorder(DS.Colors.download.opacity(0.32), lineWidth: 0.9)
+        )
+    }
+
+    private var emergencyRescuePreviewSheet: some View {
+        let svc = control.activeService
+        let svcName = svc?.serviceName ?? control.selectedServiceName
+        let curDNS = (svc?.configuredDNS.isEmpty ?? true) ? "当前已是 DHCP 默认" : (svc?.configuredDNS.joined(separator: ", ") ?? "")
+        let p = control.proxySnapshot
+        var activeProxies: [String] = []
+        if p.httpEnabled { activeProxies.append("HTTP (\(p.httpHost):\(p.httpPort))") }
+        if p.httpsEnabled { activeProxies.append("HTTPS (\(p.httpsHost):\(p.httpsPort))") }
+        if p.socksEnabled { activeProxies.append("SOCKS (\(p.socksHost):\(p.socksPort))") }
+        if p.autoProxyEnabled { activeProxies.append("PAC (\(p.autoProxyURL))") }
+        let proxyImpact = activeProxies.isEmpty ? "当前无已开启的系统代理" : "将关闭：\(activeProxies.joined(separator: "、"))"
+
+        return VStack(alignment: .leading, spacing: DS.Space.md) {
+            HStack(spacing: 10) {
+                Image(systemName: "cross.case.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(DS.Colors.upload)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("断网急救 · 变更影响预览")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("用于清除 VPN / Clash / Surge 异常退出后残留的死代理与劫持 DNS")
+                        .font(DS.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                previewImpactRow(title: "作用网卡", detail: svcName)
+                previewImpactRow(title: "系统代理变更", detail: proxyImpact)
+                previewImpactRow(title: "DNS 变更", detail: "\(curDNS)  →  恢复 DHCP 自动获取")
+                previewImpactRow(title: "缓存清理", detail: "刷新系统 DNS 缓存（dscacheutil & mDNSResponder）")
+                previewImpactRow(title: "安全回滚", detail: "执行前自动保存当前配置快照，执行后可在页面顶部一键撤销恢复")
+            }
+            .padding(12)
+            .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control + 2, style: .continuous))
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    showEmergencyRescuePreview = false
+                }
+                .buttonStyle(.aurora)
+
+                Button("保存快照并执行急救") {
+                    showEmergencyRescuePreview = false
+                    control.runVPNCrashFullEmergencyRescue()
+                }
+                .buttonStyle(.auroraProminent)
+                .tint(DS.Colors.upload)
+            }
+        }
+        .padding(18)
+        .frame(width: 520)
+    }
+
+    private func previewImpactRow(title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 86, alignment: .leading)
+            Text(verbatim: detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
     }
 }

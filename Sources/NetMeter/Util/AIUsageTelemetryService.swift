@@ -1976,13 +1976,13 @@ final class AIUsageTelemetryService: ObservableObject {
             )
         }
 
-        // 按模型多序列（按区间 Token 总量降序，最多 6 条主曲线）
+        // 按模型多序列（按区间 Token 总量降序，保留全量模型供筛选与准确汇总）
         let sortedModels = modelTotalsMap.sorted { lhs, rhs in
             if lhs.value.tokens != rhs.value.tokens { return lhs.value.tokens > rhs.value.tokens }
             return lhs.value.cost > rhs.value.cost
         }
         snap.availableModels = sortedModels.map(\.key)
-        snap.modelSeries = sortedModels.prefix(6).map { (modelName, totals) in
+        snap.modelSeries = sortedModels.map { (modelName, totals) in
             let perDay = modelDailyMap[modelName] ?? [:]
             let pts: [AIUsageSeriesPoint] = snap.dailySeries.enumerated().map { (idx, b) in
                 let m = perDay[idx] ?? DayMetric()

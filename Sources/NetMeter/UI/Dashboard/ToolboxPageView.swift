@@ -8,8 +8,27 @@ struct ToolboxPageView: View {
     @ObservedObject private var doctor: NetworkDoctorService
     @Environment(\.colorScheme) private var colorScheme
 
+    enum ToolGroup: String, CaseIterable, Identifiable {
+        case diagnosis = "网络诊断"
+        case connectivity = "连接测试"
+        case lan = "局域网"
+        case dev = "开发工具"
+
+        var id: String { rawValue }
+
+        var tools: [ToolKind] {
+            switch self {
+            case .diagnosis: return [.doctor, .mtr, .dnsDiff, .route]
+            case .connectivity: return [.speedTest, .httpSSL, .ports]
+            case .lan: return [.wifi, .lanWoL]
+            case .dev: return [.whoisSubnet]
+            }
+        }
+    }
+
     enum ToolKind: String, CaseIterable, Identifiable {
         case doctor = "排障医生"
+        case speedTest = "带宽测速"
         case mtr = "MTR 追踪"
         case dnsDiff = "DNS 对比"
         case httpSSL = "HTTP 证书"
@@ -21,9 +40,19 @@ struct ToolboxPageView: View {
 
         var id: String { rawValue }
 
+        var group: ToolGroup {
+            switch self {
+            case .doctor, .mtr, .dnsDiff, .route: return .diagnosis
+            case .speedTest, .httpSSL, .ports: return .connectivity
+            case .wifi, .lanWoL: return .lan
+            case .whoisSubnet: return .dev
+            }
+        }
+
         var icon: String {
             switch self {
             case .doctor: return "stethoscope"
+            case .speedTest: return "gauge.with.dots.needle.67percent"
             case .mtr: return "point.bottomleft.forward.to.point.topright.scurvepath"
             case .dnsDiff: return "magnifyingglass.circle"
             case .httpSSL: return "lock.shield"
@@ -64,6 +93,7 @@ struct ToolboxPageView: View {
     @State private var pendingDeletePFRuleID: String? = nil
     @State private var pendingDeleteLANFavID: String? = nil
     @State private var copiedBonjourID: String? = nil
+    @State private var copiedSpeedDiagSnapshot: Bool = false
 
     init(appState: AppState, initialTool: ToolKind = .doctor) {
         self.appState = appState
@@ -111,6 +141,14 @@ struct ToolboxPageView: View {
                     switch selectedTool {
                     case .doctor:
                         networkDoctorSection
+                    case .speedTest:
+                        OverviewSpeedTestAndDiagCard(
+                            appState: appState,
+                            diagnostics: appState.diagnostics,
+                            ipAudit: appState.ipAudit,
+                            speedTest: appState.speedTest,
+                            copiedDiagSnapshot: $copiedSpeedDiagSnapshot
+                        )
                     case .mtr:
                         mtrToolSection
                     case .dnsDiff:
@@ -192,28 +230,96 @@ struct ToolboxPageView: View {
     }
 
     private var toolSelectorBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(ToolKind.allCases) { tool in
-                    DSFilterPill(
-                        title: tool.rawValue,
-                        isSelected: selectedTool == tool
-                    ) {
-                        selectedTool = tool
+        let activeGroup = selectedTool.group
+        return HStack(spacing: 8) {
+            // 一级分类切换（4 大分组，告别 10 个按钮横向拥挤）
+            HStack(spacing: 2) {
+                ForEach(ToolGroup.allCases) { grp in
+                    let isGrpSel = activeGroup == grp
+                    Button {
+                        if let first = grp.tools.first {
+                            if DS.Motion.shouldReduceMotion {
+                                selectedTool = first
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedTool = first
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(grp.rawValue)
+                            .font(.system(size: 11.5, weight: isGrpSel ? .semibold : .regular))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                isGrpSel ? (colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.08)) : Color.clear,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isGrpSel ? Color.primary : .secondary)
                     }
-                    .focusEffectDisabled()
+                    .buttonStyle(.plain)
+                    .dsPointingHand()
                 }
             }
-            .padding(.horizontal, DS.Space.md)
-            .frame(height: 40)
-        }
-        .mask(
-            HStack(spacing: 0) {
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 24)
+            .padding(2)
+            .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+
+            Rectangle()
+                .fill(colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.10))
+                .frame(width: 1, height: 16)
+
+            // 二级子工具切换（仅展示当前分组内的 1~4 个工具）
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(activeGroup.tools) { tool in
+                        DSFilterPill(
+                            title: tool.rawValue,
+                            isSelected: selectedTool == tool
+                        ) {
+                            if DS.Motion.shouldReduceMotion {
+                                selectedTool = tool
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedTool = tool
+                                }
+                            }
+                        }
+                        .focusEffectDisabled()
+                    }
+                }
             }
-        )
+
+            Spacer(minLength: 4)
+
+            if toolbox.isRunningMTR && selectedTool != .mtr {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(DS.Colors.statusNormal)
+                        .frame(width: 6, height: 6)
+                    Button("MTR 后台运行中") {
+                        selectedTool = .mtr
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(DS.Colors.download)
+                    .dsPointingHand()
+
+                    Button("停止") {
+                        toolbox.stopVisualMTR()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(DS.Colors.statusAnomaly)
+                    .dsPointingHand()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, DS.Space.md)
+        .frame(height: 42)
     }
 
     private func toastView(_ text: String, isError: Bool) -> some View {

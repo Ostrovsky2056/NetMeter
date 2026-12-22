@@ -67,6 +67,7 @@ struct HistoryPageView: View {
     @State private var heatmapMetric: HeatmapMetric = .wanUp
     @State private var pageOffset: Int = 0
     @State private var rows: [PeriodTrafficRow]
+    @State private var previousPeriodBucket: TrafficBucket? = nil
     @State private var heatmapCells: [HeatmapCell]
     @State private var hoveredRow: PeriodTrafficRow?
     @State private var hoveredHeatCell: HeatmapCell?
@@ -308,6 +309,20 @@ struct HistoryPageView: View {
         let idleUpPct = sum.wanUp > 0 ? min(100, Int(round(Double(sum.idleWanUp) / Double(sum.wanUp) * 100))) : 0
         let idleDownPct = sum.wanDown > 0 ? min(100, Int(round(Double(sum.idleWanDown) / Double(sum.wanDown) * 100))) : 0
 
+        let avgSummary = "\(granularity == .daily ? "活跃日均" : "活跃月均") ↑\(Fmt.bytes(avgWanUp)) · ↓\(Fmt.bytes(avgWanDown))"
+        let periodCompareFooter: String = {
+            guard let prev = previousPeriodBucket, (prev.wanUp > 0 || prev.wanDown > 0) else {
+                return avgSummary
+            }
+            let upPct: String = prev.wanUp > 0
+                ? String(format: "%+.0f%%", (Double(sum.wanUp) - Double(prev.wanUp)) / Double(prev.wanUp) * 100.0)
+                : "—"
+            let dnPct: String = prev.wanDown > 0
+                ? String(format: "%+.0f%%", (Double(sum.wanDown) - Double(prev.wanDown)) / Double(prev.wanDown) * 100.0)
+                : "—"
+            return "较上期 ↑\(upPct) · ↓\(dnPct) · \(avgSummary)"
+        }()
+
         return DSCard(padding: 0) {
             HStack(spacing: 0) {
                 symmetricSummaryCell(
@@ -316,7 +331,7 @@ struct HistoryPageView: View {
                     downBytes: sum.wanDown,
                     upTint: DS.Colors.upload,
                     downTint: DS.Colors.download,
-                    footer: "\(granularity == .daily ? "活跃日均" : "活跃月均") ↑\(Fmt.bytes(avgWanUp)) · ↓\(Fmt.bytes(avgWanDown))"
+                    footer: periodCompareFooter
                 )
 
                 historyVerticalHairline
@@ -476,23 +491,34 @@ struct HistoryPageView: View {
                 Chart {
                     ForEach(rows) { r in
                         let pair = chartPair(for: r.bucket)
+                        let isHighlighted: Bool = {
+                            if let hr = hoveredRow { return hr.id == r.id }
+                            if let snap = drilldownSnapshot { return snap.title.contains(r.key) }
+                            return true
+                        }()
+                        let barOpacity: Double = isHighlighted ? 1.0 : 0.36
                         BarMark(
                             x: .value("周期", r.label),
                             y: .value("字节", Double(pair.up))
                         )
                         .foregroundStyle(chartMetric == .lan ? AnyShapeStyle(DS.Colors.lan) : AnyShapeStyle(DS.Colors.uploadGradient))
+                        .opacity(barOpacity)
                         .position(by: .value("类型", "上传"))
-                        .cornerRadius(3)
+                        .cornerRadius(3.5)
 
                         BarMark(
                             x: .value("周期", r.label),
                             y: .value("字节", Double(pair.down))
                         )
                         .foregroundStyle(DS.Colors.downloadChartGradient)
+                        .opacity(barOpacity)
                         .position(by: .value("类型", "下载"))
-                        .cornerRadius(3)
+                        .cornerRadius(3.5)
                     }
                 }
+                .animation(.spring(response: 0.28, dampingFraction: 0.84), value: hoveredRow?.id)
+                .animation(.spring(response: 0.42, dampingFraction: 0.82), value: chartMetric)
+                .animation(.spring(response: 0.42, dampingFraction: 0.82), value: rows.map(\.key))
                 .chartYAxis {
                     AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
@@ -584,7 +610,7 @@ struct HistoryPageView: View {
             VStack(alignment: .leading, spacing: DS.Space.sm) {
                 HStack(alignment: .center, spacing: DS.Space.xs) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("近 4 周时段分布热力图")
+                        Text(pageOffset == 0 ? "近 4 周时段分布热力图" : "所选周期截止前 4 周时段分布热力图")
                             .font(DS.Typography.sectionTitle)
                             .lineLimit(1)
                         Text("支持切换公网上传/下载、空闲时段、局域网与总流量，点击任意热力格可下钻查看明细")
@@ -901,10 +927,6 @@ struct HistoryPageView: View {
             let cal = Calendar.current
             let now = Date()
 
-            appState.db.query4WeekHeatmapAsync(now: now, locationFilter: loc) { cells in
-                heatmapCells = cells
-            }
-
             switch curGranularity {
             case .daily:
                 let pageDays = 14
@@ -912,6 +934,21 @@ struct HistoryPageView: View {
                 let startDay = cal.date(byAdding: .day, value: -(pageDays - 1), to: endDay) ?? endDay
                 let startTs = TimeBucket.startOfDay(startDay)
                 let endTs = TimeBucket.endOfDay(endDay)
+
+                // 热力图跟随当前翻页截止日期联动，不再写死当前系统时间
+                let heatAnchor = curOffset == 0 ? now : Date(timeIntervalSince1970: TimeInterval(endTs - 1))
+                appState.db.query4WeekHeatmapAsync(now: heatAnchor, locationFilter: loc) { cells in
+                    heatmapCells = cells
+                }
+
+                // 同步查询紧邻上一周期（前 14 天）用于区间环比
+                let prevEndDay = cal.date(byAdding: .day, value: -1, to: startDay) ?? startDay
+                let prevStartDay = cal.date(byAdding: .day, value: -(pageDays - 1), to: prevEndDay) ?? prevEndDay
+                appState.db.queryHourlyTotalsAsync(from: TimeBucket.startOfDay(prevStartDay), to: TimeBucket.endOfDay(prevEndDay), locationFilter: loc) { prevHourly in
+                    var total = TrafficBucket()
+                    for b in prevHourly.values { total.add(b) }
+                    previousPeriodBucket = total
+                }
 
                 appState.db.queryHourlyTotalsAsync(from: startTs, to: endTs, locationFilter: loc) { hourlyMap in
                     var map: [String: (ts: Int, b: TrafficBucket)] = [:]
@@ -950,6 +987,22 @@ struct HistoryPageView: View {
                 let endMonth = cal.date(byAdding: .month, value: -(curOffset * pageMonths), to: curMonthStart) ?? curMonthStart
                 let startMonth = cal.date(byAdding: .month, value: -(pageMonths - 1), to: endMonth) ?? endMonth
                 let afterEndMonth = cal.date(byAdding: .month, value: 1, to: endMonth) ?? endMonth
+
+                let heatAnchor = curOffset == 0 ? now : afterEndMonth.addingTimeInterval(-1)
+                appState.db.query4WeekHeatmapAsync(now: heatAnchor, locationFilter: loc) { cells in
+                    heatmapCells = cells
+                }
+
+                let prevStartMonth = cal.date(byAdding: .month, value: -pageMonths, to: startMonth) ?? startMonth
+                appState.db.queryHourlyTotalsAsync(
+                    from: Int(prevStartMonth.timeIntervalSince1970),
+                    to: Int(startMonth.timeIntervalSince1970),
+                    locationFilter: loc
+                ) { prevHourly in
+                    var total = TrafficBucket()
+                    for b in prevHourly.values { total.add(b) }
+                    previousPeriodBucket = total
+                }
 
                 appState.db.queryHourlyTotalsAsync(
                     from: Int(startMonth.timeIntervalSince1970),

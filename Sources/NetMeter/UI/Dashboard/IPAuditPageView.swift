@@ -9,6 +9,26 @@ struct IPAuditPageView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dsBandwidthUnit) private var dsBandwidthUnit
 
+    enum AuditTabGroup: String, CaseIterable, Identifiable {
+        case overview = "出口概况"
+        case privacy = "隐私安全"
+        case unlock = "服务解锁"
+        case linkQuality = "链路质量"
+        case advanced = "高级工具"
+
+        var id: String { rawValue }
+
+        var knowledgeFilter: AuditSectionFilter {
+            switch self {
+            case .overview: return .ipPurity
+            case .privacy: return .privacyLeaks
+            case .unlock: return .unlock
+            case .linkQuality: return .bufferbloat
+            case .advanced: return .vpsBench
+            }
+        }
+    }
+
     enum AuditSectionFilter: String, CaseIterable, Identifiable {
         case all = "全部"
         case batchScan = "批量体检"
@@ -22,9 +42,19 @@ struct IPAuditPageView: View {
         case bufferbloat = "缓冲膨胀"
 
         var id: String { rawValue }
+
+        var tabGroup: AuditTabGroup {
+            switch self {
+            case .all, .ipPurity: return .overview
+            case .privacyLeaks, .natAndIPv6: return .privacy
+            case .unlock, .splitAndMulti: return .unlock
+            case .protocolPorts, .bufferbloat: return .linkQuality
+            case .batchScan, .vpsBench: return .advanced
+            }
+        }
     }
 
-    @State private var selectedFilter: AuditSectionFilter
+    @State private var selectedGroup: AuditTabGroup
     @State private var shareFeedbackToast: String? = nil
     @State private var showCustomLookupBar: Bool = false
     @State private var customTargetInput: String = ""
@@ -32,11 +62,7 @@ struct IPAuditPageView: View {
     init(appState: AppState) {
         self.appState = appState
         self._audit = ObservedObject(wrappedValue: appState.ipAudit)
-        self._selectedFilter = State(initialValue: appState.requestedIPAuditFilter ?? .all)
-    }
-
-    private func shouldShow(_ sec: AuditSectionFilter) -> Bool {
-        selectedFilter == .all || selectedFilter == sec
+        self._selectedGroup = State(initialValue: (appState.requestedIPAuditFilter ?? .all).tabGroup)
     }
 
     private func maskIfNeeded(_ raw: String) -> String {
@@ -52,12 +78,13 @@ struct IPAuditPageView: View {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DS.Space.md) {
-                        if showCustomLookupBar || !audit.customTargetReport.queryInput.isEmpty {
+                        if selectedGroup == .advanced || showCustomLookupBar || !audit.customTargetReport.queryInput.isEmpty {
                             CustomTargetIntelligenceCard(
                                 audit: audit,
                                 maskPublicIPs: appState.settings.maskPublicIPs,
                                 targetInput: $customTargetInput
                             )
+                            .id("custom_target_lookup_card")
                         }
 
                         if let nodeA = audit.pinnedBaselineNode {
@@ -69,19 +96,32 @@ struct IPAuditPageView: View {
                             )
                         }
 
-                        if selectedFilter != .vpsBench && selectedFilter != .batchScan {
+                        switch selectedGroup {
+                        case .overview:
                             heroScoreOverviewCard
-                        }
+                            ipPurityAndBlacklistCard
+                            multiSourceWaterfallCard
 
-                        if selectedFilter == .batchScan {
+                        case .privacy:
+                            dnsLeakAuditCard
+                            webrtcLeakAuditCard
+                            natAndIPv6DualCard
+
+                        case .unlock:
+                            streamingAndAIUnlockCard
+                            splitAndConnectivityMatrixCard
+
+                        case .linkQuality:
+                            ProtocolAndPortStackCard(audit: audit)
+                            bufferbloatSpeedCard
+                                .id("bufferbloat_card_anchor")
+
+                        case .advanced:
                             BatchIPAuditCard(
                                 audit: audit,
                                 maskPublicIPs: appState.settings.maskPublicIPs,
                                 onToast: { showTransientShareToast($0) }
                             )
-                        }
-
-                        if shouldShow(.vpsBench) {
                             VPSPrePurchaseBenchmarkCard(
                                 bench: appState.vpsBenchmark,
                                 preferredPhysicalBSD: appState.networkSummary.interfaceName,
@@ -89,46 +129,19 @@ struct IPAuditPageView: View {
                             )
                         }
 
-                        if shouldShow(.ipPurity) {
-                            ipPurityAndBlacklistCard
-                        }
-                        if shouldShow(.unlock) {
-                            streamingAndAIUnlockCard
-                        }
-                        if shouldShow(.protocolPorts) {
-                            ProtocolAndPortStackCard(audit: audit)
-                        }
-                        if shouldShow(.splitAndMulti) {
-                            multiSourceWaterfallCard
-                            splitAndConnectivityMatrixCard
-                        }
-                        if shouldShow(.privacyLeaks) {
-                            dnsLeakAuditCard
-                            webrtcLeakAuditCard
-                        }
-                        if shouldShow(.natAndIPv6) {
-                            natAndIPv6DualCard
-                        }
-                        if shouldShow(.bufferbloat) {
-                            bufferbloatSpeedCard
-                                .id("bufferbloat_card_anchor")
-                        }
-
-                        // 拓展阅读 · 各项体检指标通俗解读与排查指南（随顶部筛选标签自动联动）
-                        IPAuditKnowledgeGuideView(activeFilter: selectedFilter)
+                        // 拓展阅读 · 各项体检指标通俗解读与排查指南（随当前分组联动）
+                        IPAuditKnowledgeGuideView(activeFilter: selectedGroup.knowledgeFilter)
                     }
                     .padding(DS.Space.md)
                 }
                 .onAppear {
                     if let reqFilter = appState.requestedIPAuditFilter {
-                        selectedFilter = reqFilter
+                        selectedGroup = reqFilter.tabGroup
                         appState.requestedIPAuditFilter = nil
                     }
                     if appState.requestedScrollToBufferbloat {
                         appState.requestedScrollToBufferbloat = false
-                        if !shouldShow(.bufferbloat) {
-                            selectedFilter = .bufferbloat
-                        }
+                        selectedGroup = .linkQuality
                         DispatchQueue.main.async {
                             if DS.Motion.shouldReduceMotion {
                                 scrollProxy.scrollTo("bufferbloat_card_anchor", anchor: .top)
@@ -142,20 +155,42 @@ struct IPAuditPageView: View {
                     if !audit.customTargetReport.queryInput.isEmpty {
                         customTargetInput = audit.customTargetReport.queryInput
                         showCustomLookupBar = true
+                        DispatchQueue.main.async {
+                            if DS.Motion.shouldReduceMotion {
+                                scrollProxy.scrollTo("custom_target_lookup_card", anchor: .top)
+                            } else {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    scrollProxy.scrollTo("custom_target_lookup_card", anchor: .top)
+                                }
+                            }
+                        }
+                    }
+                }
+                .onChange(of: audit.customTargetReport.queryInput) { _, newVal in
+                    if !newVal.isEmpty {
+                        customTargetInput = newVal
+                        showCustomLookupBar = true
+                        DispatchQueue.main.async {
+                            if DS.Motion.shouldReduceMotion {
+                                scrollProxy.scrollTo("custom_target_lookup_card", anchor: .top)
+                            } else {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    scrollProxy.scrollTo("custom_target_lookup_card", anchor: .top)
+                                }
+                            }
+                        }
                     }
                 }
                 .onChange(of: appState.requestedIPAuditFilter) { _, reqFilter in
                     if let reqFilter {
-                        selectedFilter = reqFilter
+                        selectedGroup = reqFilter.tabGroup
                         appState.requestedIPAuditFilter = nil
                     }
                 }
                 .onChange(of: appState.requestedScrollToBufferbloat) { _, shouldScroll in
                     guard shouldScroll else { return }
                     appState.requestedScrollToBufferbloat = false
-                    if !shouldShow(.bufferbloat) {
-                        selectedFilter = .bufferbloat
-                    }
+                    selectedGroup = .linkQuality
                     DispatchQueue.main.async {
                         if DS.Motion.shouldReduceMotion {
                             scrollProxy.scrollTo("bufferbloat_card_anchor", anchor: .top)
@@ -199,12 +234,18 @@ struct IPAuditPageView: View {
         return HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    ForEach(AuditSectionFilter.allCases) { item in
+                    ForEach(AuditTabGroup.allCases) { item in
                         DSFilterPill(
                             title: item.rawValue,
-                            isSelected: selectedFilter == item
+                            isSelected: selectedGroup == item
                         ) {
-                            selectedFilter = item
+                            if DS.Motion.shouldReduceMotion {
+                                selectedGroup = item
+                            } else {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    selectedGroup = item
+                                }
+                            }
                         }
                         .focusEffectDisabled()
                     }

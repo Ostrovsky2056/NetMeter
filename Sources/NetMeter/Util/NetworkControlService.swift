@@ -140,6 +140,14 @@ struct DeadProxyAlert: Equatable, Sendable {
     let detail: String
 }
 
+struct NetworkControlRecoverySnapshot: Equatable, Sendable {
+    let capturedAt: Date
+    let actionLabel: String
+    let serviceName: String
+    let configuredDNS: [String]
+    let proxySnapshot: SystemProxySnapshot
+}
+
 enum SSIDProxyRuleAction: String, Codable, CaseIterable, Identifiable, Sendable {
     case keep = "保持不变"
     case disableProxy = "自动关闭系统代理"
@@ -347,6 +355,7 @@ final class NetworkControlService: ObservableObject {
     @Published var appFirewallEnabled: Bool? = nil
 
     @Published var isBusy: Bool = false
+    @Published var lastRecoverySnapshot: NetworkControlRecoverySnapshot? = nil
     @Published var statusBanner: (message: String, isError: Bool)? = nil
 
     private let workerQueue = DispatchQueue(label: "com.local.netmeter.netcontrol", qos: .userInitiated)
@@ -1744,8 +1753,87 @@ final class NetworkControlService: ObservableObject {
 
     // MARK: - 6. VPN / TUN Crash Full Emergency Rescue & System Sharing Port Audit
 
+    /// 在高风险系统配置变更（断网急救、清除代理、改 DNS）前保存当前快照，支持一键撤销回滚
+    func captureRecoverySnapshot(actionLabel: String) {
+        let svcName = activeService?.serviceName ?? selectedServiceName
+        lastRecoverySnapshot = NetworkControlRecoverySnapshot(
+            capturedAt: Date(),
+            actionLabel: actionLabel,
+            serviceName: svcName,
+            configuredDNS: activeService?.configuredDNS ?? [],
+            proxySnapshot: proxySnapshot
+        )
+    }
+
+    /// 一键还原最近一次高风险修改前的 DNS 与系统代理配置
+    func restoreLastRecoverySnapshot() {
+        guard let snap = lastRecoverySnapshot else { return }
+        let svc = snap.serviceName
+        let p = snap.proxySnapshot
+        isBusy = true
+        privilegedQueue.async { [weak self] in
+            let qSvc = PrivilegedShellExecutor.shellSingleQuote(svc)
+            var cmds: [String] = []
+
+            // 1. 恢复 DNS
+            if snap.configuredDNS.isEmpty {
+                cmds.append("/usr/sbin/networksetup -setdnsservers \(qSvc) Empty")
+            } else {
+                let dnsArgs = snap.configuredDNS.map(PrivilegedShellExecutor.shellSingleQuote).joined(separator: " ")
+                cmds.append("/usr/sbin/networksetup -setdnsservers \(qSvc) \(dnsArgs)")
+            }
+
+            // 2. 恢复 HTTP / HTTPS / SOCKS / PAC 代理
+            if p.httpEnabled && !p.httpHost.isEmpty && p.httpPort > 0 {
+                cmds.append("/usr/sbin/networksetup -setwebproxy \(qSvc) \(PrivilegedShellExecutor.shellSingleQuote(p.httpHost)) \(p.httpPort)")
+                cmds.append("/usr/sbin/networksetup -setwebproxystate \(qSvc) on")
+            } else {
+                cmds.append("/usr/sbin/networksetup -setwebproxystate \(qSvc) off")
+            }
+
+            if p.httpsEnabled && !p.httpsHost.isEmpty && p.httpsPort > 0 {
+                cmds.append("/usr/sbin/networksetup -setsecurewebproxy \(qSvc) \(PrivilegedShellExecutor.shellSingleQuote(p.httpsHost)) \(p.httpsPort)")
+                cmds.append("/usr/sbin/networksetup -setsecurewebproxystate \(qSvc) on")
+            } else {
+                cmds.append("/usr/sbin/networksetup -setsecurewebproxystate \(qSvc) off")
+            }
+
+            if p.socksEnabled && !p.socksHost.isEmpty && p.socksPort > 0 {
+                cmds.append("/usr/sbin/networksetup -setsocksfirewallproxy \(qSvc) \(PrivilegedShellExecutor.shellSingleQuote(p.socksHost)) \(p.socksPort)")
+                cmds.append("/usr/sbin/networksetup -setsocksfirewallproxystate \(qSvc) on")
+            } else {
+                cmds.append("/usr/sbin/networksetup -setsocksfirewallproxystate \(qSvc) off")
+            }
+
+            if p.autoProxyEnabled && !p.autoProxyURL.isEmpty {
+                cmds.append("/usr/sbin/networksetup -setautoproxyurl \(qSvc) \(PrivilegedShellExecutor.shellSingleQuote(p.autoProxyURL))")
+                cmds.append("/usr/sbin/networksetup -setautoproxystate \(qSvc) on")
+            } else {
+                cmds.append("/usr/sbin/networksetup -setautoproxystate \(qSvc) off")
+            }
+
+            cmds.append("/usr/bin/dscacheutil -flushcache")
+
+            let res = Self.runNetworkSetupBatchOrElevate(cmds.joined(separator: " && "))
+            _ = SafeProcessRunner.run(executable: "/usr/bin/killall", arguments: ["-HUP", "mDNSResponder"], timeout: 2.0)
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isBusy = false
+                if res.succeeded {
+                    self.lastRecoverySnapshot = nil
+                    self.showFeedback("已还原「\(svc)」至「\(snap.actionLabel)」的 DNS 与系统代理配置")
+                } else if let err = res.errorMessage {
+                    self.showFeedback(err, isError: true)
+                }
+                self.refreshAllAsync()
+            }
+        }
+    }
+
     /// 一键清除 VPN / Clash / Surge 强退后残留的「死代理 + 198.18 劫持 DNS + 污染缓存」三联排障
     func runVPNCrashFullEmergencyRescue() {
+        captureRecoverySnapshot(actionLabel: "断网急救前")
         let svc = activeService?.serviceName ?? "Wi-Fi"
         isBusy = true
         privilegedQueue.async { [weak self] in

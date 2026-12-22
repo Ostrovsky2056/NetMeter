@@ -197,6 +197,7 @@ struct OfficialStatusSnapshot: Identifiable, Codable, Equatable, Sendable {
         case "none": return .normal
         case "minor", "maintenance": return .notice
         case "major", "critical": return .anomaly
+        case "link_only": return .normal
         default: return .notice
         }
     }
@@ -208,7 +209,8 @@ struct OfficialStatusSnapshot: Identifiable, Codable, Equatable, Sendable {
         case "major": return "官方较大故障"
         case "critical": return "官方严重中断"
         case "maintenance": return "官方维护中"
-        default: return "状态未知"
+        case "link_only": return "仅支持页内直达"
+        default: return "状态待刷新"
         }
     }
 }
@@ -336,7 +338,13 @@ final class AIGuardDiagnosisService: ObservableObject {
     }
     @Published var isDiagnosing: Bool = false
     @Published var latestRun: AIDiagnosisRunSnapshot? = nil
+    @Published var latestRunsByPreset: [AIDiagnosisPreset: AIDiagnosisRunSnapshot] = [:]
+    @Published var latestNetworkGeneration: UInt64 = 0
     @Published var lastSuccessByPreset: [String: Date] = [:]
+
+    var currentPresetRun: AIDiagnosisRunSnapshot? {
+        latestRunsByPreset[selectedPreset]
+    }
 
     @Published var officialStatuses: [OfficialStatusSnapshot] = []
     @Published var isRefreshingStatuspage: Bool = false
@@ -387,6 +395,7 @@ final class AIGuardDiagnosisService: ObservableObject {
     // MARK: - Public Lifecycle Hooks (called by AIGuardService / AppState)
 
     func handleNetworkInvalidation(reason: String, newGeneration: UInt64) {
+        latestNetworkGeneration = newGeneration
         diagnosisGeneration &+= 1
         activeDiagnosisTask?.cancel()
         activeDiagnosisTask = nil
@@ -451,6 +460,9 @@ final class AIGuardDiagnosisService: ObservableObject {
     ) {
         let targetPreset = preset ?? selectedPreset
         selectedPreset = targetPreset
+        if networkGeneration > latestNetworkGeneration {
+            latestNetworkGeneration = networkGeneration
+        }
         diagnosisGeneration &+= 1
         let dGen = diagnosisGeneration
 
@@ -512,6 +524,7 @@ final class AIGuardDiagnosisService: ObservableObject {
                 endpoints: results
             )
             self.latestRun = snapshot
+            self.latestRunsByPreset[targetPreset] = snapshot
             self.isDiagnosing = false
 
             if results.allSatisfy({ $0.outcome.isHealthyForRecovery }) && !results.isEmpty {
@@ -523,12 +536,17 @@ final class AIGuardDiagnosisService: ObservableObject {
         }
     }
 
-    // MARK: - Official Statuspage Public JSON (OpenAI + Claude)
+    // MARK: - Official Statuspage Public JSON (Claude / OpenAI / Gemini / Grok / Cursor / Copilot / DeepSeek)
+
+    private enum StatusSourceKind: Sendable {
+        case statuspageV2
+        case googleCloudAI
+    }
 
     func refreshOfficialStatuspagesIfNeeded(force: Bool) {
         if !force, let newest = officialStatuses.map(\.fetchedAt).max(),
            Date().timeIntervalSince(newest) < 180,
-           officialStatuses.count >= 5,
+           officialStatuses.count >= 6,
            !officialStatuses.contains(where: \.isStaleCache) {
             return
         }
@@ -539,24 +557,37 @@ final class AIGuardDiagnosisService: ObservableObject {
         let existingCache = Dictionary(uniqueKeysWithValues: officialStatuses.map { ($0.id, $0) })
 
         activeStatuspageTask = Task { @MainActor [weak self] in
-            let sources: [(id: String, name: String, apiURL: String, pageURL: String)] = [
-                ("claude", "Claude", "https://status.claude.com/api/v2/summary.json", "https://status.claude.com/"),
-                ("openai", "OpenAI", "https://status.openai.com/api/v2/summary.json", "https://status.openai.com/"),
-                ("cursor", "Cursor", "https://status.cursor.com/api/v2/summary.json", "https://status.cursor.com/"),
-                ("github", "GitHub Copilot", "https://www.githubstatus.com/api/v2/summary.json", "https://www.githubstatus.com/"),
-                ("deepseek", "DeepSeek", "https://status.deepseek.com/api/v2/summary.json", "https://status.deepseek.com/")
+            let sources: [(id: String, name: String, apiURL: String, pageURL: String, kind: StatusSourceKind)] = [
+                ("claude", "Claude", "https://status.claude.com/api/v2/summary.json", "https://status.claude.com/", .statuspageV2),
+                ("openai", "OpenAI", "https://status.openai.com/api/v2/summary.json", "https://status.openai.com/", .statuspageV2),
+                ("gemini", "Gemini / Antigravity", "https://status.cloud.google.com/incidents.json", "https://aistudio.google.com/status", .googleCloudAI),
+                ("grok", "Grok (xAI)", "https://status.x.ai/api/v2/summary.json", "https://status.x.ai/", .statuspageV2),
+                ("cursor", "Cursor", "https://status.cursor.com/api/v2/summary.json", "https://status.cursor.com/", .statuspageV2),
+                ("github", "GitHub Copilot", "https://www.githubstatus.com/api/v2/summary.json", "https://www.githubstatus.com/", .statuspageV2),
+                ("deepseek", "DeepSeek", "https://status.deepseek.com/api/v2/summary.json", "https://status.deepseek.com/", .statuspageV2)
             ]
 
             var fetched: [OfficialStatusSnapshot] = []
             await withTaskGroup(of: (Int, OfficialStatusSnapshot?).self) { group in
                 for (idx, src) in sources.enumerated() {
                     group.addTask {
-                        let snap = await Self.fetchOfficialStatuspage(
-                            id: src.id,
-                            providerName: src.name,
-                            apiURL: src.apiURL,
-                            pageURL: src.pageURL
-                        )
+                        let snap: OfficialStatusSnapshot?
+                        switch src.kind {
+                        case .statuspageV2:
+                            snap = await Self.fetchOfficialStatuspage(
+                                id: src.id,
+                                providerName: src.name,
+                                apiURL: src.apiURL,
+                                pageURL: src.pageURL
+                            )
+                        case .googleCloudAI:
+                            snap = await Self.fetchGoogleAIStatus(
+                                id: src.id,
+                                providerName: src.name,
+                                apiURL: src.apiURL,
+                                pageURL: src.pageURL
+                            )
+                        }
                         return (idx, snap)
                     }
                 }
@@ -566,9 +597,22 @@ final class AIGuardDiagnosisService: ObservableObject {
                     let src = sources[idx]
                     if let snap = maybeSnap {
                         fetched.append(snap)
-                    } else if var cached = existingCache[src.id] {
+                    } else if var cached = existingCache[src.id], cached.indicator != "link_only" {
                         cached.isStaleCache = true
                         fetched.append(cached)
+                    } else {
+                        // 官方状态页暂不提供开放 JSON 或被 Cloudflare 拦截时，保留直达入口而不静默隐藏
+                        fetched.append(OfficialStatusSnapshot(
+                            id: src.id,
+                            providerName: src.name,
+                            pageURL: src.pageURL,
+                            indicator: "link_only",
+                            descriptionText: "官方状态页暂未开放免鉴权 JSON，请点右侧直达",
+                            affectedComponents: [],
+                            pageUpdatedAt: "",
+                            fetchedAt: Date(),
+                            isStaleCache: false
+                        ))
                     }
                 }
             }
@@ -1369,6 +1413,71 @@ final class AIGuardDiagnosisService: ObservableObject {
         return parseStatuspageJSON(data, id: id, providerName: providerName, pageURL: pageURL)
     }
 
+    nonisolated private static func fetchGoogleAIStatus(
+        id: String,
+        providerName: String,
+        apiURL: String,
+        pageURL: String
+    ) async -> OfficialStatusSnapshot? {
+        guard let url = URL(string: apiURL) else { return nil }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 8.0
+        cfg.timeoutIntervalForResource = 10.0
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpShouldSetCookies = false
+
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await session.data(for: req),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let incidents = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return nil
+        }
+
+        // 筛选仍在持续中（无 end 字段）且涉及 Gemini / Vertex AI 的公开事件
+        var activeAffected: [OfficialStatusComponent] = []
+        var highestSeverity = "none"
+        for inc in incidents.prefix(30) {
+            if let endStr = inc["end"] as? String, !endStr.isEmpty { continue }
+            let products = (inc["affected_products"] as? [[String: Any]]) ?? []
+            let titles = products.compactMap { $0["title"] as? String }
+            let matched = titles.filter { t in
+                let low = t.lowercased()
+                return low.contains("vertex") || low.contains("gemini") || low.contains("ai ") || low.contains("generative")
+            }
+            if matched.isEmpty { continue }
+
+            let sev = ((inc["severity"] as? String) ?? "medium").lowercased()
+            let mappedStatus: String
+            if sev == "high" {
+                mappedStatus = "major_outage"
+                highestSeverity = "major"
+            } else {
+                mappedStatus = "degraded_performance"
+                if highestSeverity == "none" { highestSeverity = "minor" }
+            }
+            for name in matched {
+                activeAffected.append(OfficialStatusComponent(id: name, name: name, status: mappedStatus))
+            }
+        }
+
+        return OfficialStatusSnapshot(
+            id: id,
+            providerName: providerName,
+            pageURL: pageURL,
+            indicator: highestSeverity,
+            descriptionText: activeAffected.isEmpty ? "Vertex AI / Gemini 无公开中断事件" : "检测到正在处理中的 AI 平台事件",
+            affectedComponents: activeAffected,
+            pageUpdatedAt: "",
+            fetchedAt: Date(),
+            isStaleCache: false
+        )
+    }
+
     /// 导出前脱敏：移除完整 IPv4/IPv6、MAC、/Users/<user> 目录路径、URL 凭据与查询参数
     nonisolated static func sanitizeText(_ raw: String) -> String {
         var text = raw
@@ -1507,8 +1616,14 @@ final class AIGuardDiagnosisService: ObservableObject {
     }
 
     private func postRecoveryNotification(title: String, body: String) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
         let safeBody = Self.sanitizeText(body)
+        NetworkActivityLogStore.shared.record(
+            category: .aiGuard,
+            severity: .info,
+            title: title,
+            detail: safeBody
+        )
+        guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
             let content = UNMutableNotificationContent()

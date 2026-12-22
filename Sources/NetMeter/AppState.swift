@@ -778,7 +778,23 @@ final class AppState: ObservableObject {
 
         if isUserIdle != snap.isUserIdle { isUserIdle = snap.isUserIdle }
         if activeLocation != snap.activeLocation { activeLocation = snap.activeLocation }
-        if networkSummary != snap.networkSummary { networkSummary = snap.networkSummary }
+        if networkSummary != snap.networkSummary {
+            let oldSummary = networkSummary
+            networkSummary = snap.networkSummary
+            if !oldSummary.interfaceName.isEmpty && oldSummary.interfaceName != "—" {
+                let oldDesc = "\(oldSummary.networkTitle) (\(oldSummary.interfaceName) · \(oldSummary.localIP))"
+                let newDesc = "\(snap.networkSummary.networkTitle) (\(snap.networkSummary.interfaceName) · \(snap.networkSummary.localIP))"
+                if oldDesc != newDesc {
+                    NetworkActivityLogStore.shared.record(
+                        category: .networkChange,
+                        severity: .info,
+                        title: "网络环境变化 · \(snap.networkSummary.networkTitle)",
+                        detail: "从 \(oldDesc) 切换至 \(newDesc)",
+                        dedupeWindowSeconds: 15
+                    )
+                }
+            }
+        }
         if nettopAvailable != snap.nettopAvailable { nettopAvailable = snap.nettopAvailable }
         if selectedDashboardSection == .settings && cumulative64 != snap.cumulative64 {
             cumulative64 = snap.cumulative64

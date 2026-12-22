@@ -828,7 +828,7 @@ struct PopoverView: View {
                                     Capsule().fill(Color.primary.opacity(0.07))
                                     Capsule()
                                         .fill(barGradient)
-                                        .frame(width: max(4, geo.size.width * (Double(metricBytes) / Double(maxVal))))
+                                        .frame(width: min(geo.size.width, max(4, geo.size.width * min(1.0, max(0.0, Double(metricBytes) / Double(maxVal))))))
                                 }
                             }
                             .frame(height: 2.5)

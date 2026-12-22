@@ -85,8 +85,9 @@ struct TimeMachineDrilldownCard: View {
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
 
-                            let maxAppMetric = max(1, snapshot.topApps.first.map { max($0.wanUp, $0.wanDown) } ?? 1)
-                            ForEach(snapshot.topApps.prefix(6)) { app in
+                            let visibleApps = Array(snapshot.topApps.prefix(6))
+                            let maxAppMetric = max(1, visibleApps.map { max($0.wanUp, $0.wanDown) }.max() ?? 1)
+                            ForEach(visibleApps) { app in
                                 Button {
                                     appState.openDashboard(section: .apps, focusProcess: app.process)
                                 } label: {
@@ -120,14 +121,16 @@ struct TimeMachineDrilldownCard: View {
                                                 .frame(minWidth: 56, alignment: .trailing)
                                         }
                                         GeometryReader { geo in
+                                            let ratio = min(1.0, max(0.0, Double(max(app.wanUp, app.wanDown)) / Double(maxAppMetric)))
                                             ZStack(alignment: .leading) {
                                                 Capsule().fill(Color.primary.opacity(0.06))
                                                 Capsule()
                                                     .fill(app.wanUp >= app.wanDown ? DS.Colors.uploadGradient : DS.Colors.downloadChartGradient)
-                                                    .frame(width: max(4, geo.size.width * (Double(max(app.wanUp, app.wanDown)) / Double(maxAppMetric))))
+                                                    .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
                                             }
                                         }
                                         .frame(height: 3.5)
+                                        .clipped()
                                     }
                                     .padding(.vertical, 2)
                                     .contentShape(Rectangle())

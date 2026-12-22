@@ -21,6 +21,8 @@ struct OverviewPageView: View {
     @State private var drilldownSnapshot: Database.TimeMachineDrilldownSnapshot? = nil
     @State private var isLoadingDrilldown: Bool = false
     @State private var selectedHourTs: Int? = nil
+    @State private var hoveredHourlyIdx: Int? = nil
+    @State private var hoveredSliceID: String? = nil
     @State private var copiedDiagSnapshot: Bool = false
 
     private static let compactRangeFormatter: DateFormatter = {
@@ -99,9 +101,6 @@ struct OverviewPageView: View {
                         }
                     )
                 }
-
-                // 6. 原生宽带测速 & Bufferbloat 负载响应度体检（含隐私安全的地区/运营商/测速节点展示）
-                speedTestAndDiagnosticsCard
             }
             .padding(DS.Space.md)
         }
@@ -904,25 +903,36 @@ struct OverviewPageView: View {
                     let tickIndices = [0, 4, 8, 12, 16, 20].filter { $0 < hourCount }
                     Chart {
                         ForEach(Array(appState.todayHourlyPoints.enumerated()), id: \.element.id) { idx, pt in
+                            let isHighlighted: Bool = {
+                                if let hovered = hoveredHourlyIdx { return hovered == idx }
+                                if let selTs = selectedHourTs { return pt.hourTs == selTs }
+                                return true
+                            }()
+                            let barOpacity: Double = isHighlighted ? 1.0 : 0.34
                             BarMark(
                                 x: .value("小时", idx),
                                 y: .value("字节", Double(pt.bucket.wanUp)),
-                                width: .fixed(6)
+                                width: .fixed(hoveredHourlyIdx == idx ? 7.5 : 6)
                             )
                             .foregroundStyle(DS.Colors.uploadGradient)
+                            .opacity(barOpacity)
                             .position(by: .value("方向", "公网上传"))
-                            .cornerRadius(3)
+                            .cornerRadius(3.5)
 
                             BarMark(
                                 x: .value("小时", idx),
                                 y: .value("字节", Double(pt.bucket.wanDown)),
-                                width: .fixed(6)
+                                width: .fixed(hoveredHourlyIdx == idx ? 7.5 : 6)
                             )
                             .foregroundStyle(DS.Colors.downloadChartGradient)
+                            .opacity(barOpacity)
                             .position(by: .value("方向", "公网下载"))
-                            .cornerRadius(3)
+                            .cornerRadius(3.5)
                         }
                     }
+                    .animation(.spring(response: 0.28, dampingFraction: 0.82), value: hoveredHourlyIdx)
+                    .animation(.spring(response: 0.38, dampingFraction: 0.84), value: selectedHourTs)
+                    .animation(.spring(response: 0.42, dampingFraction: 0.84), value: appState.todayHourlyPoints.count)
                     .chartXScale(domain: -0.5...(Double(hourCount) - 0.5))
                     .chartXAxis {
                         AxisMarks(values: tickIndices) { value in
@@ -959,6 +969,7 @@ struct OverviewPageView: View {
                             points: appState.todayHourlyPoints,
                             proxy: proxy,
                             initialHoveredHour: initialHoveredHour,
+                            hoveredIdx: $hoveredHourlyIdx,
                             onSelectHour: { triggerHourDrilldown($0) }
                         )
                     }
@@ -1028,50 +1039,118 @@ struct OverviewPageView: View {
                             }
                         } else {
                             Chart(nonZeroSlices) { s in
+                                let isActive = (hoveredSliceID == nil || hoveredSliceID == s.id)
                                 SectorMark(
                                     angle: .value("字节", Double(s.bytes)),
                                     innerRadius: .ratio(0.64),
+                                    outerRadius: hoveredSliceID == s.id ? .ratio(1.0) : .ratio(0.92),
                                     angularInset: 1.5
                                 )
                                 .cornerRadius(3.5)
                                 .foregroundStyle(s.color)
+                                .opacity(isActive ? 1.0 : 0.34)
                             }
+                            .animation(.spring(response: 0.32, dampingFraction: 0.8), value: hoveredSliceID)
+                            .animation(.spring(response: 0.38, dampingFraction: 0.84), value: compositionDirection)
                         }
                         VStack(spacing: 1) {
-                            Text("公网占比")
-                                .font(.system(size: 9))
+                            let activeSlice = slices.first(where: { $0.id == hoveredSliceID })
+                            Text(activeSlice?.category ?? "公网占比")
+                                .font(.system(size: 8.5))
                                 .foregroundStyle(.secondary)
-                            let wanPct = denom > 0 ? (Double(wanPart) / Double(denom) * 100.0) : 0
-                            Text(String(format: "%.0f%%", wanPct))
+                                .lineLimit(1)
+                            let activeBytes = activeSlice?.bytes ?? wanPart
+                            let activePct = denom > 0 ? (Double(activeBytes) / Double(denom) * 100.0) : 0
+                            Text(String(format: "%.0f%%", activePct))
                                 .font(.system(size: 13, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(primaryAccent)
+                                .foregroundStyle(activeSlice?.color ?? primaryAccent)
+                                .contentTransition(.numericText())
                         }
+                        .animation(.spring(response: 0.26, dampingFraction: 0.82), value: hoveredSliceID)
                     }
                     .frame(width: 84, height: 84)
+                    .contentShape(Circle())
+                    .onContinuousHover { phase in
+                        guard !nonZeroSlices.isEmpty else { return }
+                        switch phase {
+                        case .active(let pt):
+                            let dx = pt.x - 42.0
+                            let dy = pt.y - 42.0
+                            let dist = hypot(dx, dy)
+                            guard dist >= 20.0 && dist <= 44.0 else {
+                                if hoveredSliceID != nil {
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                        hoveredSliceID = nil
+                                    }
+                                }
+                                return
+                            }
+                            // Swift Charts SectorMark 从 12 点钟方向顺时针排列
+                            var angle = atan2(dx, -dy)
+                            if angle < 0 { angle += 2.0 * .pi }
+                            let fraction = angle / (2.0 * .pi)
+                            let total = Double(nonZeroSlices.reduce(UInt64(0)) { $0 &+ $1.bytes })
+                            guard total > 0 else { return }
+                            var acc = 0.0
+                            var hitID: String? = nonZeroSlices.last?.id
+                            for s in nonZeroSlices {
+                                acc += Double(s.bytes) / total
+                                if fraction <= acc {
+                                    hitID = s.id
+                                    break
+                                }
+                            }
+                            if hoveredSliceID != hitID {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                    hoveredSliceID = hitID
+                                }
+                            }
+                        case .ended:
+                            if hoveredSliceID != nil {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                    hoveredSliceID = nil
+                                }
+                            }
+                        }
+                    }
 
                     VStack(spacing: 6) {
                         ForEach(slices) { s in
                             let pct = denom > 0 ? (Double(s.bytes) / Double(denom) * 100.0) : 0
+                            let isRowHovered = hoveredSliceID == s.id
                             HStack(spacing: 5) {
-                                Circle().fill(s.color).frame(width: 6.5, height: 6.5)
+                                Circle()
+                                    .fill(s.color)
+                                    .frame(width: isRowHovered ? 8 : 6.5, height: isRowHovered ? 8 : 6.5)
                                 Text(verbatim: s.category)
                                     .font(DS.Typography.secondary)
+                                    .foregroundStyle(isRowHovered ? .primary : .secondary)
                                     .lineLimit(1)
-                                Spacer(minLength: 2)
+                                Spacer(minLength: 4)
                                 Text(verbatim: Fmt.bytes(s.bytes))
                                     .font(DS.Typography.monoCaption)
                                     .monospacedDigit()
-                                    .lineLimit(1)
-                                    .fontWeight(.medium)
-                                    .frame(width: 62, alignment: .trailing)
-                                Text(String(format: "%3.0f%%", pct))
+                                    .foregroundStyle(.primary.opacity(isRowHovered ? 1.0 : 0.86))
+                                Text(String(format: "%.0f%%", pct))
                                     .font(DS.Typography.monoCaption)
                                     .monospacedDigit()
-                                    .lineLimit(1)
                                     .foregroundStyle(.secondary)
                                     .frame(width: 30, alignment: .trailing)
                             }
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isRowHovered ? s.color.opacity(0.12) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                            .onHover { hovering in
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                                    hoveredSliceID = hovering ? s.id : (hoveredSliceID == s.id ? nil : hoveredSliceID)
+                                }
+                            }
+                            .animation(.spring(response: 0.24, dampingFraction: 0.84), value: isRowHovered)
                         }
                     }
                 }
@@ -1122,7 +1201,7 @@ struct OverviewPageView: View {
                                         Capsule().fill(Color.primary.opacity(0.07))
                                         Capsule()
                                             .fill(item.category.tint)
-                                            .frame(width: max(5, geo.size.width * (Double(item.bytes) / Double(maxCat))))
+                                            .frame(width: min(geo.size.width, max(5, geo.size.width * min(1.0, max(0.0, Double(item.bytes) / Double(maxCat))))))
                                     }
                                 }
                                 .frame(height: 5)
@@ -1226,7 +1305,7 @@ struct OverviewPageView: View {
     }
 }
 
-private struct OverviewSpeedTestAndDiagCard: View {
+struct OverviewSpeedTestAndDiagCard: View {
     @ObservedObject var appState: AppState
     @ObservedObject var diagnostics: NetworkDiagnosticsService
     @ObservedObject var ipAudit: IPPrivacyAuditService
@@ -1283,9 +1362,9 @@ private struct OverviewSpeedTestAndDiagCard: View {
 
     private var speedServerLabel: String {
         if let res = speedTest.latestResult {
-            return "Apple 全球边缘测速节点 (\(res.testEndpoint))"
+            return "\(res.nodeOption.title) · \(res.testEndpoint)"
         }
-        return "Apple 全球边缘测速网 (CDN 就近调度)"
+        return "\(speedTest.selectedNode.title)（\(speedTest.selectedNode.subtitle)）"
     }
 
     var body: some View {
@@ -1310,6 +1389,35 @@ private struct OverviewSpeedTestAndDiagCard: View {
                     }
 
                     Spacer(minLength: 8)
+
+                    DSAuroraDropdownMenu(
+                        items: SpeedTestNodeOption.options(bypassProxyDirect: st.bindPhysicalInterface).map { opt in
+                            DSAuroraMenuItem(
+                                id: opt.id,
+                                title: opt.title,
+                                icon: opt.icon,
+                                isSelected: st.selectedNode == opt
+                            ) {
+                                st.selectedNode = opt
+                            }
+                        },
+                        width: 320,
+                        alignTrailing: true
+                    ) { isOpen in
+                        DSAuroraDropdownTrigger(
+                            title: st.selectedNode.shortTitle,
+                            icon: st.selectedNode.icon,
+                            isOpen: isOpen
+                        )
+                    }
+                    .disabled(st.isRunning)
+                    .fixedSize()
+                    .dsTooltip(
+                        st.bindPhysicalInterface
+                            ? "当前为直连宽带模式，仅列出国内直连测速节点（关闭右侧「绕过代理直连」可切换海外代理节点）"
+                            : "当前为代理出口模式，仅列出海外/代理测速节点（开启右侧「绕过代理直连」可切换国内直连节点）",
+                        id: "ov_speed_node_picker"
+                    )
 
                     Toggle("绕过代理直连", isOn: Binding(
                         get: { st.bindPhysicalInterface },
@@ -2013,6 +2121,7 @@ private struct OverviewHistoricalWindowChart: View {
 private struct OverviewHourlyHoverOverlay: View {
     let points: [HourlyTrafficPoint]
     let proxy: ChartProxy
+    @Binding var hoveredIdx: Int?
     let onSelectHour: (HourlyTrafficPoint) -> Void
     @State private var hoveredHour: HourlyTrafficPoint?
 
@@ -2020,10 +2129,12 @@ private struct OverviewHourlyHoverOverlay: View {
         points: [HourlyTrafficPoint],
         proxy: ChartProxy,
         initialHoveredHour: HourlyTrafficPoint?,
+        hoveredIdx: Binding<Int?>,
         onSelectHour: @escaping (HourlyTrafficPoint) -> Void
     ) {
         self.points = points
         self.proxy = proxy
+        self._hoveredIdx = hoveredIdx
         self.onSelectHour = onSelectHour
         self._hoveredHour = State(initialValue: initialHoveredHour)
     }
@@ -2038,6 +2149,7 @@ private struct OverviewHourlyHoverOverlay: View {
                     .onContinuousHover { phase in
                         if DSScrollActivityMonitor.shared.isLiveScrolling {
                             if hoveredHour != nil { hoveredHour = nil }
+                            if hoveredIdx != nil { hoveredIdx = nil }
                             return
                         }
                         switch phase {
@@ -2053,17 +2165,24 @@ private struct OverviewHourlyHoverOverlay: View {
                                     if hoveredHour?.id != nextH.id {
                                         hoveredHour = nextH
                                     }
-                                } else if hoveredHour != nil {
-                                    hoveredHour = nil
+                                    if hoveredIdx != idx {
+                                        hoveredIdx = idx
+                                    }
+                                } else {
+                                    if hoveredHour != nil { hoveredHour = nil }
+                                    if hoveredIdx != nil { hoveredIdx = nil }
                                 }
                             }
                         case .ended:
                             if hoveredHour != nil { hoveredHour = nil }
+                            if hoveredIdx != nil { hoveredIdx = nil }
                         }
                     }
                     .onTapGesture {
                         if let h = hoveredHour {
-                            onSelectHour(h)
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                onSelectHour(h)
+                            }
                         }
                     }
 
@@ -2085,6 +2204,7 @@ private struct OverviewHourlyHoverOverlay: View {
                             style: .regular
                         )
                     }
+                    .animation(.spring(response: 0.22, dampingFraction: 0.86), value: h.id)
                 }
             }
         }

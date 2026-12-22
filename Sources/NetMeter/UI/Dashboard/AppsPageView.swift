@@ -218,11 +218,8 @@ struct AppsPageView: View {
     }
 
     private var selectedRow: AppUsageRow? {
-        guard let id = selectedRowID else { return topLevelSortedRows.first }
-        if let hit = displayedRows.first(where: { $0.id == id }) {
-            return hit
-        }
-        return topLevelSortedRows.first
+        guard let id = selectedRowID else { return nil }
+        return displayedRows.first(where: { $0.id == id })
     }
 
     var body: some View {
@@ -298,8 +295,8 @@ struct AppsPageView: View {
         }
         .onChange(of: listMode) { _, _ in
             recomputeDisplayedRows()
-            if selectedRowID == nil || !displayedRows.contains(where: { $0.id == selectedRowID }) {
-                selectedRowID = topLevelSortedRows.first?.id
+            if let cur = selectedRowID, !displayedRows.contains(where: { $0.id == cur }) {
+                selectedRowID = nil
             }
             reloadDetailSeries()
         }
@@ -357,27 +354,50 @@ struct AppsPageView: View {
 
     private var categoryFilterBar: some View {
         HStack(spacing: DS.Space.xs) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    categoryPill(title: "全部", symbol: "square.grid.2x2", tint: DS.Colors.download, isSelected: selectedCategoryFilter == nil) {
-                        selectedCategoryFilter = nil
-                    }
-                    ForEach(AppCategory.allCases) { cat in
-                        categoryPill(title: cat.rawValue, symbol: cat.symbol, tint: cat.tint, isSelected: selectedCategoryFilter == cat) {
-                            selectedCategoryFilter = (selectedCategoryFilter == cat) ? nil : cat
-                        }
-                    }
+            let categoryMenuItems: [DSAuroraMenuItem] = [
+                DSAuroraMenuItem(
+                    id: "__ALL__",
+                    title: "全部分类",
+                    icon: "square.grid.2x2",
+                    isSelected: selectedCategoryFilter == nil
+                ) {
+                    selectedCategoryFilter = nil
                 }
-                .padding(.vertical, 2)
-                .padding(.trailing, 14)
+            ] + AppCategory.allCases.enumerated().map { idx, cat in
+                DSAuroraMenuItem(
+                    id: cat.rawValue,
+                    title: cat.rawValue,
+                    icon: cat.symbol,
+                    isSelected: selectedCategoryFilter == cat,
+                    isDividerBefore: idx == 0
+                ) {
+                    selectedCategoryFilter = cat
+                }
             }
-            .mask(
-                HStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 18)
+
+            DSAuroraDropdownMenu(items: categoryMenuItems, width: 176, alignTrailing: false) { isOpen in
+                DSAuroraDropdownTrigger(
+                    title: selectedCategoryFilter?.rawValue ?? "全部分类",
+                    icon: selectedCategoryFilter?.symbol ?? "line.3.horizontal.decrease.circle",
+                    isOpen: isOpen
+                )
+            }
+            .fixedSize()
+
+            if selectedCategoryFilter != nil {
+                Button {
+                    selectedCategoryFilter = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                 }
-            )
+                .buttonStyle(.plain)
+                .dsPointingHand()
+                .dsTooltip("清除分类筛选", id: "apps_clear_cat_filter", preferredEdge: .bottom)
+            }
+
+            Spacer(minLength: 8)
 
             DSSegmentedControl(
                 selection: $listMode,
@@ -473,94 +493,197 @@ struct AppsPageView: View {
         .focusEffectDisabled()
     }
 
-    // MARK: - B4 标准 7 列表格（行高 44，主行图标 24，子行缩进 24 + 图标 18，数值列分层排版）
+    // MARK: - B4 纯 SwiftUI 虚拟化 7 列表格（0 失焦深灰、数值列表头与内容严格右对齐、右键支持分类恢复）
+
+    private func toggleAppSort<V: Comparable>(_ kp: KeyPath<AppUsageRow, V>) {
+        if let first = sortOrder.first, first.keyPath == kp {
+            sortOrder = [KeyPathComparator(kp, order: first.order == .forward ? .reverse : .forward)]
+        } else {
+            sortOrder = [KeyPathComparator(kp, order: .reverse)]
+        }
+    }
+
+    private func appSortArrow<V: Comparable>(for kp: KeyPath<AppUsageRow, V>) -> String? {
+        guard let first = sortOrder.first, first.keyPath == kp else { return nil }
+        return first.order == .forward ? "chevron.up" : "chevron.down"
+    }
+
+    private func appSortHeader<V: Comparable>(
+        title: String,
+        kp: KeyPath<AppUsageRow, V>,
+        alignment: Alignment
+    ) -> some View {
+        let arrow = appSortArrow(for: kp)
+        return Button {
+            toggleAppSort(kp)
+        } label: {
+            HStack(spacing: 3) {
+                if alignment == .trailing { Spacer(minLength: 0) }
+                Text(verbatim: title)
+                    .font(.system(size: 11, weight: arrow != nil ? .semibold : .medium))
+                    .foregroundStyle(arrow != nil ? .primary : .secondary)
+                    .lineLimit(1)
+                if let arrow {
+                    Image(systemName: arrow)
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(DS.Colors.download)
+                }
+                if alignment == .leading { Spacer(minLength: 0) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dsPointingHand()
+    }
 
     private var tablePane: some View {
-        Table(displayedRows, selection: $selectedRowID, sortOrder: $sortOrder) {
-            TableColumn("应用", value: \.displayName) { row in
-                appNameCell(row)
-                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    .clipped()
-            }
-            .width(min: 140, ideal: 164, max: 310)
+        VStack(spacing: 0) {
+            // 固定表头（数值列与单元格严格共享同一列宽与 .trailing 对齐）
+            HStack(spacing: 12) {
+                appSortHeader(title: "应用", kp: \.displayName, alignment: .leading)
+                    .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
 
-            TableColumn("分类") { row in
-                DSCategoryBadge(category: row.category)
-                    .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
-                    .clipped()
-            }
-            .width(min: 94, ideal: 100, max: 124)
+                Text("分类")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 108, alignment: .leading)
 
-            TableColumn("公网 ↑", value: \.wanUp) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    if row.isProxyBreakdownChild && row.wanUp > 0 {
-                        Text("≈")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary)
+                appSortHeader(title: "公网 ↑", kp: \.wanUp, alignment: .trailing)
+                    .frame(width: 84, alignment: .trailing)
+
+                appSortHeader(title: "公网 ↓", kp: \.wanDown, alignment: .trailing)
+                    .frame(width: 84, alignment: .trailing)
+
+                appSortHeader(title: "空闲 ↑", kp: \.idleWanUp, alignment: .trailing)
+                    .frame(width: 78, alignment: .trailing)
+
+                appSortHeader(title: "局域网", kp: \.lanTotal, alignment: .trailing)
+                    .frame(width: 78, alignment: .trailing)
+
+                Text("趋势")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 60, alignment: .trailing)
+            }
+            .padding(.horizontal, DS.Space.md)
+            .frame(height: 30)
+            .background(colorScheme == .dark ? Color.white.opacity(0.025) : Color.black.opacity(0.02))
+
+            Divider().opacity(0.55)
+
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(displayedRows) { row in
+                        let isSelected = (selectedRowID == row.id)
+                        Button {
+                            selectedRowID = row.id
+                            if !showInspector { showInspector = true }
+                        } label: {
+                            HStack(spacing: 12) {
+                                appNameCell(row)
+                                    .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                                    .clipped()
+
+                                DSCategoryBadge(category: row.category)
+                                    .id("\(row.id)::\(row.category.rawValue)")
+                                    .frame(width: 108, alignment: .leading)
+                                    .clipped()
+
+                                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                    if row.isProxyBreakdownChild && row.wanUp > 0 {
+                                        Text("≈")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    DSTableBytesText(
+                                        bytes: row.wanUp,
+                                        color: row.isProxyBreakdownChild ? DS.Colors.upload.opacity(0.84) : DS.Colors.upload,
+                                        weight: row.isProxyBreakdownChild ? .medium : .semibold
+                                    )
+                                }
+                                .frame(width: 84, alignment: .trailing)
+
+                                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                    if row.isProxyBreakdownChild && row.wanDown > 0 {
+                                        Text("≈")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    DSTableBytesText(
+                                        bytes: row.wanDown,
+                                        color: row.isProxyBreakdownChild ? DS.Colors.download.opacity(0.84) : DS.Colors.download,
+                                        weight: .medium
+                                    )
+                                }
+                                .frame(width: 84, alignment: .trailing)
+
+                                HStack(alignment: .firstTextBaseline, spacing: 1) {
+                                    if row.isProxyBreakdownChild && row.idleWanUp > 0 {
+                                        Text("≈")
+                                            .font(.system(size: 10, weight: .regular))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    DSTableBytesText(bytes: row.idleWanUp, color: DS.Colors.statusNotice, weight: .medium)
+                                }
+                                .frame(width: 78, alignment: .trailing)
+
+                                Group {
+                                    if row.isProxyBreakdownChild {
+                                        Text("—")
+                                            .font(.system(size: 11.5, design: .rounded))
+                                            .foregroundStyle(.quaternary)
+                                    } else {
+                                        DSTableBytesText(bytes: row.lanTotal, color: DS.Colors.lan, weight: .medium)
+                                    }
+                                }
+                                .frame(width: 78, alignment: .trailing)
+
+                                rowSparklineCell(row)
+                                    .frame(width: 60, height: 34)
+                            }
+                            .padding(.horizontal, DS.Space.sm + 2)
+                            .frame(minHeight: 42)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(DS.Glass.Accent.blue.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(DS.Glass.Accent.blue.opacity(0.42), lineWidth: 0.75)
+                                        )
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .dsPointingHand()
+                        .contextMenu {
+                            if !row.isUnattributedHistory {
+                                Menu("修改所属分类") {
+                                    Button("恢复自动识别") {
+                                        appState.setCategoryOverride(for: row, category: nil)
+                                    }
+                                    Divider()
+                                    ForEach(AppCategory.allCases) { cat in
+                                        Button(cat.rawValue) {
+                                            appState.setCategoryOverride(for: row, category: cat)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !isSelected {
+                            Divider()
+                                .opacity(0.28)
+                                .padding(.horizontal, DS.Space.sm)
+                        }
                     }
-                    DSTableBytesText(
-                        bytes: row.wanUp,
-                        color: row.isProxyBreakdownChild ? DS.Colors.upload.opacity(0.84) : DS.Colors.upload,
-                        weight: row.isProxyBreakdownChild ? .medium : .semibold
-                    )
                 }
-                .frame(maxWidth: .infinity, minHeight: 38, alignment: .trailing)
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 4)
             }
-            .width(min: 62, ideal: 70, max: 108)
-
-            TableColumn("公网 ↓", value: \.wanDown) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    if row.isProxyBreakdownChild && row.wanDown > 0 {
-                        Text("≈")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary)
-                    }
-                    DSTableBytesText(
-                        bytes: row.wanDown,
-                        color: row.isProxyBreakdownChild ? DS.Colors.download.opacity(0.84) : DS.Colors.download,
-                        weight: .medium
-                    )
-                }
-                .frame(maxWidth: .infinity, minHeight: 38, alignment: .trailing)
-            }
-            .width(min: 62, ideal: 70, max: 108)
-
-            TableColumn("空闲 ↑", value: \.idleWanUp) { row in
-                HStack(alignment: .firstTextBaseline, spacing: 1) {
-                    if row.isProxyBreakdownChild && row.idleWanUp > 0 {
-                        Text("≈")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary)
-                    }
-                    DSTableBytesText(bytes: row.idleWanUp, color: DS.Colors.statusNotice, weight: .medium)
-                }
-                .frame(maxWidth: .infinity, minHeight: 38, alignment: .trailing)
-            }
-            .width(min: 58, ideal: 66, max: 102)
-
-            TableColumn("局域网", value: \.lanTotal) { row in
-                if row.isProxyBreakdownChild {
-                    Text("—")
-                        .font(.system(size: 11.5, design: .rounded))
-                        .foregroundStyle(.quaternary)
-                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .trailing)
-                } else {
-                    DSTableBytesText(bytes: row.lanTotal, color: DS.Colors.lan, weight: .medium)
-                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .trailing)
-                }
-            }
-            .width(min: 58, ideal: 66, max: 104)
-
-            TableColumn("趋势") { row in
-                rowSparklineCell(row)
-                    .padding(.trailing, 4)
-                    .frame(height: 38)
-            }
-            .width(min: 44, ideal: 48, max: 76)
         }
-        .scrollContentBackground(.hidden)
-        .alternatingRowBackgrounds(colorScheme == .dark ? .disabled : .enabled)
-        .dsAuroraTableStyle(selectionKey: selectedRowID, colorScheme: colorScheme)
     }
 
     @ViewBuilder
@@ -743,41 +866,11 @@ struct AppsPageView: View {
                         }
                     }
 
-                    // A5 应用分类标签与手动修改菜单
+                    // 分类信息只读展示（如需手动修正，请右键列表行修改）
                     if !app.isUnattributedHistory {
-                        HStack {
-                            Text("所属分类")
-                                .font(DS.Typography.secondaryMedium)
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            DSCategoryBadge(category: app.category)
                             Spacer()
-                            DSAuroraDropdownMenu(
-                                items: [
-                                    DSAuroraMenuItem(id: "__auto__", title: "恢复自动识别", icon: "sparkles") {
-                                        appState.setCategoryOverride(for: app, category: nil)
-                                    }
-                                ] + AppCategory.allCases.enumerated().map { idx, cat in
-                                    DSAuroraMenuItem(
-                                        id: cat.rawValue,
-                                        title: cat.rawValue,
-                                        icon: cat.symbol,
-                                        isSelected: app.category == cat,
-                                        isDividerBefore: idx == 0
-                                    ) {
-                                        appState.setCategoryOverride(for: app, category: cat)
-                                    }
-                                },
-                                width: 184,
-                                alignTrailing: true
-                            ) { isOpen in
-                                HStack(spacing: 4) {
-                                    DSCategoryBadge(category: app.category)
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(.secondary)
-                                        .rotationEffect(.degrees(isOpen ? 180 : 0))
-                                }
-                            }
-                            .fixedSize()
                         }
                     }
 
@@ -1035,8 +1128,8 @@ struct AppsPageView: View {
                 proxyAttrRows = attrs
                 isLoading = false
                 recomputeDisplayedRows()
-                if selectedRowID == nil || !displayedRows.contains(where: { $0.id == selectedRowID }) {
-                    selectedRowID = topLevelSortedRows.first?.id
+                if let cur = selectedRowID, !displayedRows.contains(where: { $0.id == cur }) {
+                    selectedRowID = nil
                 }
                 reloadDetailSeries()
             }

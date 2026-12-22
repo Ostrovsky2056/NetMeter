@@ -150,9 +150,31 @@ struct AIGuardPageView: View {
 
             Spacer()
 
-            // 右侧常驻快捷出口状态药丸，任意 Tab 下都能一眼看到当前 AI 出口是否安全
+            // 右侧常驻快捷出口状态药丸（与主卡共用统一判定口径：同时校验 Claude + ChatGPT 且真实风险不被防漏提示覆盖）
             let c = guardSvc.splitExitComparison.claudeWeb
-            let exitOK = (c.state == .observedOverseas && guardSvc.activeDangerBanner == nil)
+            let o = guardSvc.splitExitComparison.openAIChatGPT
+            let hasRealDanger: Bool = {
+                guard let msg = guardSvc.activeDangerBanner else { return false }
+                return !msg.hasPrefix("换节点防漏保护开启中")
+            }()
+            let isNetblocked = guardSvc.cliNetblockStatus.isNetblocked
+            let isStale = c.state == .staleAfterNetworkChange || o.state == .staleAfterNetworkChange
+            let bothOverseas = (c.state == .observedOverseas && o.state == .observedOverseas)
+            let pillTint: Color = {
+                if hasRealDanger { return DS.Colors.statusAnomaly }
+                if isNetblocked || isStale || !bothOverseas { return DS.Colors.statusNotice }
+                return DS.Colors.statusNormal
+            }()
+            let pillText: String = {
+                if hasRealDanger { return "出口存在风险" }
+                if isNetblocked { return "防漏拦截中" }
+                if isStale { return "网络已变 · 待复测" }
+                if bothOverseas {
+                    let region = c.countryCode == o.countryCode ? c.countryCode : "\(c.countryCode)/\(o.countryCode)"
+                    return "AI 出口正常 (\(region))"
+                }
+                return "部分目标待核验"
+            }()
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     selectedTab = .exitAndDiagnosis
@@ -160,16 +182,16 @@ struct AIGuardPageView: View {
             } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(guardSvc.activeDangerBanner != nil ? DS.Colors.statusAnomaly : (exitOK ? DS.Colors.statusNormal : DS.Colors.statusNotice))
+                        .fill(pillTint)
                         .frame(width: 7, height: 7)
-                    Text(verbatim: guardSvc.activeDangerBanner != nil ? "出口存在风险" : (exitOK ? "AI 出口正常 (\(c.countryCode))" : "点击核验 AI 出口"))
+                    Text(verbatim: pillText)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(hasRealDanger ? DS.Colors.statusAnomaly : .secondary)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(DS.Colors.subtleFill(colorScheme), in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
+                .overlay(Capsule().strokeBorder(hasRealDanger ? DS.Colors.statusAnomaly.opacity(0.45) : DS.Colors.cardBorder(colorScheme), lineWidth: 0.8))
             }
             .buttonStyle(.plain)
             .dsPointingHand()
@@ -358,6 +380,9 @@ private struct AIExitHeroSectionView: View {
     }
 
     private var overallStatusBadge: (level: InsightLevel, text: String) {
+        if let msg = guardSvc.activeDangerBanner, !msg.hasPrefix("换节点防漏保护开启中") {
+            return (.anomaly, "发现风险")
+        }
         if guardSvc.cliNetblockStatus.isNetblocked {
             return (.notice, "换节点防漏拦截中")
         }
@@ -366,9 +391,6 @@ private struct AIExitHeroSectionView: View {
         }
         if guardSvc.isVerifyingAIRoute {
             return (.notice, "正在检测出口…")
-        }
-        if guardSvc.activeDangerBanner != nil {
-            return (.anomaly, "发现风险")
         }
         let c = guardSvc.splitExitComparison.claudeWeb
         let o = guardSvc.splitExitComparison.openAIChatGPT
@@ -834,10 +856,10 @@ private struct AIActiveConnectionsSectionView: View {
                         .foregroundStyle(DS.Colors.download)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
-                            Text("AI 进程三跳链路与活跃连接观察")
+                            Text("活跃 AI 客户端出海路径")
                                 .font(DS.Typography.sectionTitle)
                             DSInfoHint(
-                                text: "按精确 PID 关联本机 AI 进程的活跃套接字，再按应用合并展示「本地进程 → 代理端口 / 虚拟网卡 / 物理网卡 → 出口状态」，诊断是否存在部分遥测连接绕过代理直连。",
+                                text: "按进程实时追踪本机 AI 应用的网络走向，展示「本机进程 → 本地代理通道（TUN / 代理端口 / 直连）→ 实际出海出口」，帮助发现是否有部分连接绕过代理直连。",
                                 id: "aiguard_hint_conn_obs"
                             )
                         }
@@ -868,6 +890,18 @@ private struct AIActiveConnectionsSectionView: View {
                         .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous))
                 } else {
                     VStack(spacing: 7) {
+                        HStack(spacing: 12) {
+                            Text("AI 客户端")
+                                .frame(width: 235, alignment: .leading)
+                            Text("转发路径：本机进程 → 本地代理通道 → 实际出海出口")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("实时速率")
+                                .frame(width: 82, alignment: .trailing)
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 11)
+
                         ForEach(guardSvc.watchedProcesses) { item in
                             processThreeHopRow(item)
                         }
@@ -960,12 +994,13 @@ private struct AIActiveConnectionsSectionView: View {
                     .foregroundStyle(.tertiary)
 
                 Text(verbatim: item.relayHop.badgeText)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(hopTint)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2.5)
                     .background(hopTint.opacity(0.13), in: Capsule())
                     .lineLimit(1)
+                    .dsTooltip(item.relayHop.technicalDetail, id: "hop_detail_\(item.id)")
 
                 Image(systemName: "arrow.right")
                     .font(.system(size: 9, weight: .semibold))
@@ -1294,71 +1329,6 @@ private struct AIToolsAndExportSectionView: View {
     var body: some View {
         DSCard(padding: DS.Space.md) {
             VStack(alignment: .leading, spacing: DS.Space.md) {
-                // 4A. 官方接口 HTTP 连通与首包响应时间
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: "waveform.path.ecg.rectangle")
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(DS.Colors.download)
-                        VStack(alignment: .leading, spacing: 1.5) {
-                            Text("主流 AI 官方接口连通与首包延迟（按需测试）")
-                                .font(DS.Typography.sectionTitle)
-                            Text("测量本机经当前代理连接官方网关的首字节响应时间（无凭据请求，返回 401/404 即代表网关链路正常）")
-                                .font(DS.Typography.secondary)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-
-                        Button {
-                            guardSvc.runGatewayHealthProbe()
-                        } label: {
-                            HStack(spacing: 4) {
-                                if guardSvc.isProbingGateways { ProgressView().controlSize(.mini) }
-                                Text(guardSvc.isProbingGateways ? "测试中…" : "测试连通与延迟")
-                            }
-                        }
-                        .buttonStyle(.aurora)
-                        .controlSize(.small)
-                        .disabled(guardSvc.isProbingGateways)
-                        .fixedSize()
-                        .dsPointingHand(!guardSvc.isProbingGateways)
-                    }
-
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                        ForEach(guardSvc.gatewayItems) { gw in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: gw.name)
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .lineLimit(1)
-                                Text(verbatim: gw.providerTag)
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 2)
-                                if gw.isChecking {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Text(verbatim: gw.statusLabel)
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .monospacedDigit()
-                                        .foregroundStyle(gw.statusLabel == "尚未测试" ? .secondary : gw.level.color)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(9.5)
-                            .frame(maxWidth: .infinity, minHeight: 70, alignment: .topLeading)
-                            .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous)
-                                    .strokeBorder(gw.level == .anomaly && gw.statusLabel != "尚未测试" ? DS.Colors.statusAnomaly.opacity(0.4) : DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
-                            )
-                        }
-                    }
-                }
-
-                Divider().opacity(0.5)
-
                 // 4B. Claude CLI 代理快捷绑定（自动备份原文件，可随时一键还原）
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
@@ -1527,6 +1497,9 @@ private struct AIRepairChecklistSheet: View {
     @State private var selectedIDs: Set<String> = []
     @State private var expandedSnippetIDs: Set<String> = []
     @State private var copiedItemID: String? = nil
+    @State private var didApplyInSession: Bool = false
+    @State private var appliedTitles: [String] = []
+    @State private var logCountBeforeApply: Int = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.md) {
@@ -1549,7 +1522,56 @@ private struct AIRepairChecklistSheet: View {
 
             Divider()
 
-            if guardSvc.repairPlanItems.isEmpty {
+            if didApplyInSession {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        if guardSvc.isExecutingRepair {
+                            ProgressView().controlSize(.small)
+                            Text("正在应用所选配置并复测环境…")
+                                .font(.system(size: 13, weight: .semibold))
+                        } else {
+                            let remaining = guardSvc.repairPlanItems.count
+                            Image(systemName: remaining == 0 ? "checkmark.circle.fill" : "info.circle.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(remaining == 0 ? DS.Colors.statusNormal : DS.Colors.download)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: remaining == 0 ? "已全部应用并复测通过" : "已执行 \(appliedTitles.count) 项，当前剩余 \(remaining) 项建议")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("下方列出本次执行记录；如涉及文件修改均已自动备份，可随时一键还原。")
+                                    .font(DS.Typography.secondary)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(11)
+                    .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous))
+
+                    let newLogs = Array(guardSvc.shieldLogs.prefix(max(3, guardSvc.shieldLogs.count - logCountBeforeApply)))
+                    if !newLogs.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(newLogs) { log in
+                                    HStack(alignment: .top, spacing: 8) {
+                                        DSStatusBadge(level: log.level)
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(verbatim: log.title)
+                                                .font(.system(size: 11.5, weight: .semibold))
+                                            Text(verbatim: log.detail)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(8)
+                                    .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                            }
+                        }
+                        .frame(minHeight: 160, maxHeight: 320)
+                    }
+                }
+            } else if guardSvc.repairPlanItems.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 28))
@@ -1579,36 +1601,62 @@ private struct AIRepairChecklistSheet: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("取消") {
-                    dismiss()
-                }
-                .buttonStyle(.aurora)
 
-                let touchesFiles = guardSvc.repairPlanItems.contains {
-                    selectedIDs.contains($0.id) && $0.kind != .lockCurrentStickyExitIP
-                }
-                if selectedIDs.isEmpty {
-                    Button("请先勾选要应用的项目") {}
-                        .buttonStyle(.aurora)
-                        .disabled(true)
-                } else {
-                    Button {
-                        guardSvc.executeSelectedRepairs(
-                            selectedIDs: selectedIDs,
-                            diagnostics: appState.diagnostics,
-                            ipAudit: appState.ipAudit
-                        )
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 5) {
-                            if guardSvc.isExecutingRepair { ProgressView().controlSize(.small) }
-                            Text(touchesFiles
-                                 ? "备份原文件并写入配置 (\(selectedIDs.count))"
-                                 : "保存本地提醒设置 (\(selectedIDs.count))")
+                if didApplyInSession {
+                    if guardSvc.claudeCLIStatus.backupExists {
+                        Button("还原 ~/.claude 备份") {
+                            guardSvc.restoreClaudeCLIBackup()
                         }
+                        .buttonStyle(.aurora)
+                    }
+                    if !guardSvc.repairPlanItems.isEmpty {
+                        Button("返回查看剩余项") {
+                            didApplyInSession = false
+                            selectedIDs = Set(guardSvc.repairPlanItems.filter { $0.kind == .lockCurrentStickyExitIP }.map(\.id))
+                        }
+                        .buttonStyle(.aurora)
+                    }
+                    Button("完成") {
+                        dismiss()
                     }
                     .buttonStyle(.auroraProminent)
                     .disabled(guardSvc.isExecutingRepair)
+                } else {
+                    Button("取消") {
+                        dismiss()
+                    }
+                    .buttonStyle(.aurora)
+
+                    let touchesFiles = guardSvc.repairPlanItems.contains {
+                        selectedIDs.contains($0.id) && $0.kind != .lockCurrentStickyExitIP
+                    }
+                    if selectedIDs.isEmpty {
+                        Button("请先勾选要应用的项目") {}
+                            .buttonStyle(.aurora)
+                            .disabled(true)
+                    } else {
+                        Button {
+                            appliedTitles = guardSvc.repairPlanItems
+                                .filter { selectedIDs.contains($0.id) }
+                                .map(\.title)
+                            logCountBeforeApply = guardSvc.shieldLogs.count
+                            didApplyInSession = true
+                            guardSvc.executeSelectedRepairs(
+                                selectedIDs: selectedIDs,
+                                diagnostics: appState.diagnostics,
+                                ipAudit: appState.ipAudit
+                            )
+                        } label: {
+                            HStack(spacing: 5) {
+                                if guardSvc.isExecutingRepair { ProgressView().controlSize(.small) }
+                                Text(touchesFiles
+                                     ? "备份原文件并写入配置 (\(selectedIDs.count))"
+                                     : "保存本地提醒设置 (\(selectedIDs.count))")
+                            }
+                        }
+                        .buttonStyle(.auroraProminent)
+                        .disabled(guardSvc.isExecutingRepair)
+                    }
                 }
             }
         }

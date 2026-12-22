@@ -37,7 +37,7 @@ struct AIGuardDiagnosisSectionView: View {
                     recoveryWatchBanner(watch)
                 }
 
-                if let run = diagSvc.latestRun {
+                if let run = diagSvc.currentPresetRun {
                     diagnosisResultPanel(run)
                     baselineComparisonStrip(run)
                 } else {
@@ -45,6 +45,7 @@ struct AIGuardDiagnosisSectionView: View {
                 }
 
                 officialStatusStrip
+                gatewayLatencyStrip
                 timelineDrawer
             }
         }
@@ -241,10 +242,14 @@ struct AIGuardDiagnosisSectionView: View {
     }
 
     private func diagnosisResultPanel(_ run: AIDiagnosisRunSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isStaleNet = diagSvc.latestNetworkGeneration > run.networkGeneration
+        return VStack(alignment: .leading, spacing: 8) {
             // 上下文事实条
             HStack(spacing: 8) {
                 DSStatusBadge(level: run.overallLevel, customText: run.preset.displayName)
+                if isStaleNet {
+                    DSStatusBadge(level: .notice, customText: "网络已变更 · 建议复测")
+                }
                 Text(verbatim: "采样 \(Fmt.timeHMSFormatter.string(from: run.sampledAt))")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -495,7 +500,7 @@ struct AIGuardDiagnosisSectionView: View {
             }
 
             if diagSvc.officialStatuses.isEmpty {
-                Text("尚未拉取官方状态页（Claude / OpenAI / Cursor / GitHub Copilot / DeepSeek），点击「立即诊断」或「刷新状态页」获取。")
+                Text("尚未拉取官方状态页（Claude / OpenAI / Gemini / Grok / Cursor / Copilot / DeepSeek），点击「立即诊断」或「刷新状态页」获取。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             } else {
@@ -504,20 +509,35 @@ struct AIGuardDiagnosisSectionView: View {
                     spacing: 8
                 ) {
                     ForEach(diagSvc.officialStatuses) { st in
+                        let isLinkOnly = st.indicator == "link_only"
                         HStack(spacing: 6) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
                                     Text(verbatim: st.providerName)
                                         .font(.system(size: 11, weight: .bold))
                                         .lineLimit(1)
-                                    DSStatusBadge(level: st.level, customText: st.badgeText)
+                                    if isLinkOnly {
+                                        Text("状态页直达")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color.primary.opacity(0.06), in: Capsule())
+                                    } else {
+                                        DSStatusBadge(level: st.level, customText: st.badgeText)
+                                    }
                                     if st.isStaleCache {
                                         Text("缓存过期")
                                             .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundStyle(DS.Colors.statusNotice)
                                     }
                                 }
-                                if st.affectedComponents.isEmpty {
+                                if isLinkOnly {
+                                    Text("未提供开放 JSON，可点右侧打开官方页")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                } else if st.affectedComponents.isEmpty {
                                     Text(verbatim: "拉取于 \(Fmt.timeHMSFormatter.string(from: st.fetchedAt)) · 无公开组件故障")
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
@@ -541,6 +561,71 @@ struct AIGuardDiagnosisSectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous))
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: - Mainstream AI Gateway Connectivity & TTFB Probe (Merged from Rules Tab)
+
+    private var gatewayLatencyStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().opacity(0.45)
+
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(DS.Colors.download)
+                Text("本机接口连通与首包延迟（按需测试）")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("· 无凭据探测本机经当前代理连接各大 AI 网关的首字节响应，返回 401/404 即代表链路正常")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    guardSvc.runGatewayHealthProbe()
+                } label: {
+                    HStack(spacing: 4) {
+                        if guardSvc.isProbingGateways { ProgressView().controlSize(.mini) }
+                        Text(guardSvc.isProbingGateways ? "测试中…" : "测试连通与延迟")
+                    }
+                }
+                .buttonStyle(.aurora)
+                .controlSize(.mini)
+                .disabled(guardSvc.isProbingGateways)
+                .fixedSize()
+                .dsPointingHand(!guardSvc.isProbingGateways)
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                ForEach(guardSvc.gatewayItems) { gw in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: gw.name)
+                            .font(.system(size: 11, weight: .bold))
+                            .lineLimit(1)
+                        Text(verbatim: gw.providerTag)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        if gw.isChecking {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Text(verbatim: gw.statusLabel)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(gw.statusLabel == "尚未测试" ? .secondary : gw.level.color)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(9)
+                    .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
+                    .background(DS.Colors.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.control + 1, style: .continuous)
+                            .strokeBorder(gw.level == .anomaly && gw.statusLabel != "尚未测试" ? DS.Colors.statusAnomaly.opacity(0.4) : DS.Colors.cardBorder(colorScheme), lineWidth: 0.8)
+                    )
                 }
             }
         }
